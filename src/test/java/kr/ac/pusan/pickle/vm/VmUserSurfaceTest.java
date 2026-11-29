@@ -209,6 +209,8 @@ class VmUserSurfaceTest {
                         .header("Authorization", "Bearer " + ownerToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.workspaceName").value(workspaceName))
+                .andExpect(jsonPath("$.nodeId").doesNotExist())
+                .andExpect(jsonPath("$.nodeName").doesNotExist())
                 .andExpect(jsonPath("$.ipAddress").value(ip))
                 .andExpect(jsonPath("$.passwordAvailable").value(true))
                 .andExpect(jsonPath("$.provisioning.kind").value("PROVISION"))

@@ -67,15 +67,28 @@ public record VmDetailResponse(
         @Nullable GpuVmSummary gpu,
         Instant updatedAt,
         boolean metadataVisible,
-        java.util.Set<String> allowedWorkIds) {
+        java.util.Set<String> allowedWorkIds,
+        @Schema(description = "VM에 기록된 배치 노드의 공개 ID예요. 관리자 VM 상세의 시스템 조회 역할에만 제공하며, 삭제된 VM이나 노드가 없으면 null이에요.")
+        @Nullable UUID nodeId,
+        @Schema(description = "nodeId에 해당하는 노드 이름이에요. 실시간 실행 위치나 연결 상태를 확인한 값은 아니에요.")
+        @Nullable String nodeName) {
 
     public VmDetailResponse withInstitutionWorks(java.util.Set<String> work) {
-        return new VmDetailResponse(id, name, hostname, status, vcpu, memoryMb, diskGb, workspaceId, workspaceName, orgName, displayName, requestId, statusDetail, sshGatewayBlocked, createdAt, orgId, imageId, ipAddress, sshUsername, sshHost, myResourceRole, startDate, endDate, expiryStoppedAt, provisioning, deletion, publications, passwordAvailable, passwordRevealAllowed, accessAllowed, powerControlAllowed, settingsEditAllowed, accessManageAllowed, deleteAllowed, gpu, updatedAt, metadataVisible, java.util.Set.copyOf(work));
+        return new VmDetailResponse(id, name, hostname, status, vcpu, memoryMb, diskGb, workspaceId, workspaceName, orgName, displayName, requestId, statusDetail, sshGatewayBlocked, createdAt, orgId, imageId, ipAddress, sshUsername, sshHost, myResourceRole, startDate, endDate, expiryStoppedAt, provisioning, deletion, publications, passwordAvailable, passwordRevealAllowed, accessAllowed, powerControlAllowed, settingsEditAllowed, accessManageAllowed, deleteAllowed, gpu, updatedAt, metadataVisible, java.util.Set.copyOf(work), nodeId, nodeName);
     }
 
     public VmDetailResponse withResourceProjections(@Nullable List<PublicationView> publicationProjection,
             @Nullable GpuVmSummary gpuProjection) {
-        return new VmDetailResponse(id, name, hostname, status, vcpu, memoryMb, diskGb, workspaceId, workspaceName, orgName, displayName, requestId, statusDetail, sshGatewayBlocked, createdAt, orgId, imageId, ipAddress, sshUsername, sshHost, myResourceRole, startDate, endDate, expiryStoppedAt, provisioning, deletion, publicationProjection, passwordAvailable, passwordRevealAllowed, accessAllowed, powerControlAllowed, settingsEditAllowed, accessManageAllowed, deleteAllowed, gpuProjection, updatedAt, metadataVisible, allowedWorkIds);
+        return new VmDetailResponse(id, name, hostname, status, vcpu, memoryMb, diskGb, workspaceId, workspaceName, orgName, displayName, requestId, statusDetail, sshGatewayBlocked, createdAt, orgId, imageId, ipAddress, sshUsername, sshHost, myResourceRole, startDate, endDate, expiryStoppedAt, provisioning, deletion, publicationProjection, passwordAvailable, passwordRevealAllowed, accessAllowed, powerControlAllowed, settingsEditAllowed, accessManageAllowed, deleteAllowed, gpuProjection, updatedAt, metadataVisible, allowedWorkIds, nodeId, nodeName);
+    }
+
+    public VmDetailResponse withAssignedNode(UUID assignedNodeId, String assignedNodeName) {
+        return new VmDetailResponse(id, name, hostname, status, vcpu, memoryMb, diskGb, workspaceId, workspaceName,
+                orgName, displayName, requestId, statusDetail, sshGatewayBlocked, createdAt, orgId, imageId,
+                ipAddress, sshUsername, sshHost, myResourceRole, startDate, endDate, expiryStoppedAt, provisioning,
+                deletion, publications, passwordAvailable, passwordRevealAllowed, accessAllowed, powerControlAllowed,
+                settingsEditAllowed, accessManageAllowed, deleteAllowed, gpu, updatedAt, metadataVisible,
+                allowedWorkIds, assignedNodeId, assignedNodeName);
     }
 
     /** A command reference carries only the target and its own editable current state. */
@@ -92,7 +105,7 @@ public record VmDetailResponse(
                 null, deletion ? VmDeletionResponse.from(vm, null) : null, null, null,
                 false, false, false, false,
                 false, false, null, vm.getUpdatedAt(),
-                false, java.util.Set.copyOf(work));
+                false, java.util.Set.copyOf(work), null, null);
     }
 
     /**
@@ -120,6 +133,6 @@ public record VmDetailResponse(
                 VmDeletionResponse.from(vm, refs.deleteRequestedById()), publications,
                 vm.getPasswordEnc() != null, passwordRevealAllowed,
                 atLeastMember, atLeastMember, atLeastEditor, accessManageAllowed,
-                accessManageAllowed, gpu, vm.getUpdatedAt(), true, java.util.Set.of());
+                accessManageAllowed, gpu, vm.getUpdatedAt(), true, java.util.Set.of(), null, null);
     }
 }

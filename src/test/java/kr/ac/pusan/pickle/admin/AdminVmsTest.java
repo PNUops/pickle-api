@@ -93,6 +93,38 @@ class AdminVmsTest {
     }
 
     @Test
+    void adminDetailProvidesTheRecordedNodeOnlyToSystemReaders() throws Exception {
+        String vmPath = "/api/v1/admin/vms/" + pub("vms", vmRunningA1);
+        UUID assignedNode = jdbcTemplate.queryForObject(
+                "select n.public_id from vms v join nodes n on n.id = v.node_id where v.id = ?",
+                UUID.class, vmRunningA1);
+        for (UserRole role : new UserRole[] { UserRole.SYS_VIEWER, UserRole.SYS_MANAGER, UserRole.SYS_ADMIN }) {
+            String token = jwtService.createAccessToken(ensureUser(
+                    "advm.node." + role.name().toLowerCase(java.util.Locale.ROOT) + "@pusan.ac.kr", "노드 조회", role, null));
+            mockMvc.perform(get(vmPath).header("Authorization", "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.nodeId").value(assignedNode.toString()))
+                    .andExpect(jsonPath("$.nodeName").value("pve1"));
+        }
+        mockMvc.perform(get(vmPath).header("Authorization", "Bearer " + orgAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.metadataVisible").value(true))
+                .andExpect(jsonPath("$.nodeId").doesNotExist())
+                .andExpect(jsonPath("$.nodeName").doesNotExist());
+    }
+
+    @Test
+    void deletedVmDoesNotExposeItsFormerAssignmentAsCurrentPlacement() throws Exception {
+        long deleted = createVm(org.getId(), workspaceA1, "DELETED");
+        mockMvc.perform(get("/api/v1/admin/vms/" + pub("vms", deleted))
+                        .header("Authorization", "Bearer " + sysAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DELETED"))
+                .andExpect(jsonPath("$.nodeId").doesNotExist())
+                .andExpect(jsonPath("$.nodeName").doesNotExist());
+    }
+
+    @Test
     void orgAdminReadsGlobalMetadataAndMayFilterAnyInstitution() throws Exception {
         // users have no admin VM list → 403 ACCESS_DENIED
         mockMvc.perform(get("/api/v1/admin/vms").header("Authorization", "Bearer " + userToken))
