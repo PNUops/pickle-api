@@ -191,6 +191,8 @@ class ContractDriftTest {
             "GET /admin/llm/metrics",
             "GET /admin/llm/usage",
             "GET /admin/llm/usage/performance",
+            "GET /admin/course-reports",
+            "GET /admin/course-reports/{workspaceId}",
             "GET /admin/performance/overview",
             "GET /admin/llm/capacity",
             "GET /admin/llm/openrouter-models",
