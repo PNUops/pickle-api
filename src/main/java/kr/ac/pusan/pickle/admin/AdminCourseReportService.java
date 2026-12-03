@@ -106,7 +106,9 @@ public class AdminCourseReportService {
         CourseWorkspace workspace = courseWorkspace(workspacePublicId);
         List<KeyRow> keys = keyRows(scope, workspace.id(), window);
         List<VmRow> vms = vmRows(scope, workspace.id());
-        if (keys.isEmpty() && vms.isEmpty() && !linkedToScope(scope, workspace.id())) {
+        // Nothing the caller may see in this course: answer as if it did not
+        // exist, so a narrower scope cannot learn other courses' names.
+        if (keys.isEmpty() && vms.isEmpty()) {
             throw notFound();
         }
         boolean finance = financeVisible(actor, keys);
@@ -176,17 +178,6 @@ public class AdminCourseReportService {
             throw notFound();
         }
         return found.getFirst();
-    }
-
-    /** A course with no key or VM yet is still the caller's when one of its requests is. */
-    private boolean linkedToScope(Scope scope, long workspaceId) {
-        OrgScope orgs = scope.orgs();
-        if (orgs.isUnrestricted()) {
-            return true;
-        }
-        String array = orgs.arrayParam();
-        return Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from requests r where r.workspace_id = ? and "
-                + orgs.guard("r.org_id") + ")", Boolean.class, workspaceId, array, array));
     }
 
     // ---------------------------------------------------------------- rows
