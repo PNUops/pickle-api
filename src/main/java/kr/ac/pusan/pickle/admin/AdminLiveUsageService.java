@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import kr.ac.pusan.pickle.admin.dto.AdminLiveRequestsResponse;
+import kr.ac.pusan.pickle.admin.dto.AdminLiveRequestsResponse.LiveRequest;
 import kr.ac.pusan.pickle.admin.dto.AdminLiveUsageResponse;
 import kr.ac.pusan.pickle.admin.dto.AdminLiveUsageResponse.LiveGateway;
 import kr.ac.pusan.pickle.admin.dto.AdminLiveUsageResponse.LiveLlm;
@@ -29,9 +31,14 @@ import kr.ac.pusan.pickle.orgs.Org;
 import kr.ac.pusan.pickle.orgs.OrgRepository;
 import kr.ac.pusan.pickle.orgs.OrgScope;
 import kr.ac.pusan.pickle.proxmox.ProxmoxClient;
+import kr.ac.pusan.pickle.proxmox.RrdTimeframe;
 import kr.ac.pusan.pickle.proxmox.dto.ClusterResource;
 import kr.ac.pusan.pickle.security.AuthenticatedUser;
 import kr.ac.pusan.pickle.security.institution.InstitutionResourceQueries;
+import kr.ac.pusan.pickle.vm.Vm;
+import kr.ac.pusan.pickle.vm.VmMetricsService;
+import kr.ac.pusan.pickle.vm.VmRepository;
+import kr.ac.pusan.pickle.vm.dto.VmMetricsResponse;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -63,6 +70,7 @@ public class AdminLiveUsageService {
     static final double BUSY_CPU_PERCENT = 80;
     static final long GATEWAY_FRESH_SECONDS = 30;
     static final Duration RESOURCE_CACHE = Duration.ofSeconds(10);
+    static final int REQUEST_LIMIT = 30;
 
     private static final Logger log = LoggerFactory.getLogger(AdminLiveUsageService.class);
 
@@ -71,29 +79,128 @@ public class AdminLiveUsageService {
     private final InstitutionLlmQueryAccess llmQueries;
     private final InstitutionResourceQueries resourceQueries;
     private final ProxmoxClient proxmox;
+    private final VmMetricsService vmMetrics;
+    private final VmRepository vmRepository;
     private final Clock clock;
     private final Map<String, CachedResources> resourceCache = new ConcurrentHashMap<>();
 
     public AdminLiveUsageService(JdbcTemplate jdbc, OrgRepository orgRepository,
             InstitutionLlmQueryAccess llmQueries, InstitutionResourceQueries resourceQueries,
-            ProxmoxClient proxmox, Clock clock) {
+            ProxmoxClient proxmox, VmMetricsService vmMetrics, VmRepository vmRepository, Clock clock) {
         this.jdbc = jdbc;
         this.orgRepository = orgRepository;
         this.llmQueries = llmQueries;
         this.resourceQueries = resourceQueries;
         this.proxmox = proxmox;
+        this.vmMetrics = vmMetrics;
+        this.vmRepository = vmRepository;
         this.clock = clock;
     }
 
     public AdminLiveUsageResponse get(AuthenticatedUser actor, @Nullable UUID orgId) {
+        OrgScope orgs = scope(actor, orgId);
+        Instant now = clock.instant();
+        return new AdminLiveUsageResponse(now, llm(actor, orgs, now), vms(actor, orgs, now));
+    }
+
+    /**
+     * The last hour of one VM's usage, for the live view's detail panel. The VM
+     * must be in the caller's VM read scope and the chosen org, the same rows
+     * the live view lists. The series comes from the hypervisor as in
+     * {@link VmMetricsService}, so a hypervisor outage answers 503.
+     */
+    public VmMetricsResponse vmMetrics(AuthenticatedUser actor, UUID vmId, @Nullable UUID orgId) {
+        OrgScope orgs = scope(actor, orgId);
+        List<Long> readable = resourceQueries.vmMetadata(actor);
+        if (readable.isEmpty()) {
+            throw vmNotFound();
+        }
+        List<Object> args = new ArrayList<>();
+        args.add(vmId);
+        args.add(longArray(readable));
+        StringBuilder sql = new StringBuilder("""
+                select v.id from vms v
+                 where v.public_id = ? and v.status <> 'DELETED'::vm_status and v.id = any(?::bigint[])
+                """);
+        if (!orgs.isUnrestricted()) {
+            sql.append(" and ").append(orgs.guard("v.org_id"));
+            args.add(orgs.arrayParam());
+            args.add(orgs.arrayParam());
+        }
+        List<Long> ids = jdbc.queryForList(sql.toString(), Long.class, args.toArray());
+        if (ids.isEmpty()) {
+            throw vmNotFound();
+        }
+        Vm vm = vmRepository.findById(ids.getFirst()).orElseThrow(AdminLiveUsageService::vmNotFound);
+        return vmMetrics.read(vm, RrdTimeframe.HOUR);
+    }
+
+    /**
+     * One person's finished requests in one workspace over the last hour, newest
+     * first. A null user means keys with no owner, the same grouping as the top
+     * consumers list. Keys follow the LLM usage page scope.
+     */
+    public AdminLiveRequestsResponse requests(AuthenticatedUser actor, UUID workspaceId, @Nullable UUID userId,
+            @Nullable UUID orgId) {
+        OrgScope orgs = scope(actor, orgId);
+        Instant now = clock.instant();
+        List<Object> args = new ArrayList<>();
+        StringBuilder keyWhere = new StringBuilder(" where (").append(llmQueries.observationKeyRows(actor))
+                .append(") and k.workspace_id = (select w.id from workspaces w where w.public_id = ?)");
+        args.add(workspaceId);
+        if (!orgs.isUnrestricted()) {
+            keyWhere.append(" and ").append(orgs.guard("k.org_id"));
+            args.add(orgs.arrayParam());
+            args.add(orgs.arrayParam());
+        }
+        if (userId == null) {
+            keyWhere.append(" and ko.user_id is null");
+        } else {
+            keyWhere.append(" and ko.user_id = (select u.id from users u where u.public_id = ?)");
+            args.add(userId);
+        }
+        args.add(Timestamp.from(now.minus(Duration.ofMinutes(WINDOWS.getLast()))));
+        args.add(Timestamp.from(now));
+        args.add(REQUEST_LIMIT);
+        List<LiveRequest> requests = jdbc.query("""
+                with key_owner as (
+                    select g.resource_id as key_id, min(g.user_id) as user_id
+                      from resource_access_grants g
+                     where g.resource_type = 'LLM_API_KEY'::resource_type
+                       and g.role = 'OWNER'::resource_role and g.user_id is not null
+                     group by g.resource_id
+                ), scoped_keys as (
+                    select k.id, k.name from llm_api_keys k
+                      left join key_owner ko on ko.key_id = k.id
+                """ + keyWhere + """
+                )
+                select e.requested_at, sk.name as key_name, e.public_model_name, e.status, e.error_type,
+                       e.input_tokens, e.output_tokens, e.latency_ms
+                  from llm_usage_events e
+                  join scoped_keys sk on sk.id = e.key_id
+                 where e.requested_at > ? and e.requested_at <= ?
+                 order by e.requested_at desc, e.id desc
+                 limit ?
+                """, (rs, rowNum) -> new LiveRequest(rs.getTimestamp("requested_at").toInstant(),
+                        rs.getString("key_name"), rs.getString("public_model_name"), rs.getString("status"),
+                        rs.getString("error_type"), rs.getLong("input_tokens"), rs.getLong("output_tokens"),
+                        rs.getLong("latency_ms")),
+                args.toArray());
+        return new AdminLiveRequestsResponse(now, List.copyOf(requests));
+    }
+
+    private OrgScope scope(AuthenticatedUser actor, @Nullable UUID orgId) {
         if (!llmQueries.observationReader(actor)) {
             throw new ApiException(HttpStatus.FORBIDDEN, ErrorCodes.ACCESS_DENIED,
                     "접근 권한이 없어요", "기관 LLM 관측 업무 권한이 필요해요.");
         }
         Long requested = orgId == null ? null : orgRepository.findByPublicId(orgId).map(Org::getId).orElse(null);
-        OrgScope orgs = llmQueries.queryScope(actor, orgId, requested);
-        Instant now = clock.instant();
-        return new AdminLiveUsageResponse(now, llm(actor, orgs, now), vms(actor, orgs, now));
+        return llmQueries.queryScope(actor, orgId, requested);
+    }
+
+    private static ApiException vmNotFound() {
+        return new ApiException(HttpStatus.NOT_FOUND, ErrorCodes.RESOURCE_NOT_FOUND,
+                "리소스를 찾을 수 없어요", "조회 범위에 있는 VM이 아니에요.");
     }
 
     // ---------------------------------------------------------------- LLM

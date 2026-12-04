@@ -61,7 +61,15 @@ public class VmMetricsService {
     }
 
     public VmMetricsResponse metrics(AuthenticatedUser actor, UUID vmId, RrdTimeframe timeframe) {
-        Vm vm = vmAccessService.of(actor, vmId).requireVisible();
+        return read(vmAccessService.of(actor, vmId).requireVisible(), timeframe);
+    }
+
+    /**
+     * The series of a VM the caller has already been allowed to see. The admin
+     * live view checks its own scope and comes in here.
+     */
+    public VmMetricsResponse read(Vm vm, RrdTimeframe timeframe) {
+        UUID vmId = vm.getPublicId();
         if (vm.getProxmoxVmid() == null || vm.getStatus() == VmStatus.DELETED) {
             return new VmMetricsResponse(timeframe.name(), clock.instant(), false, NOT_PROVISIONED,
                     List.of());
