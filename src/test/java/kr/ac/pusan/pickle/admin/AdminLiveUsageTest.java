@@ -3,7 +3,9 @@ package kr.ac.pusan.pickle.admin;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -19,7 +21,9 @@ import java.util.concurrent.ThreadLocalRandom;
 import kr.ac.pusan.pickle.orgs.Org;
 import kr.ac.pusan.pickle.orgs.OrgRepository;
 import kr.ac.pusan.pickle.proxmox.ProxmoxClient;
+import kr.ac.pusan.pickle.proxmox.RrdTimeframe;
 import kr.ac.pusan.pickle.proxmox.dto.ClusterResource;
+import kr.ac.pusan.pickle.proxmox.dto.VmRrdSample;
 import kr.ac.pusan.pickle.security.JwtService;
 import kr.ac.pusan.pickle.support.EmbeddedPostgresConfig;
 import kr.ac.pusan.pickle.support.SeedFixtures;
@@ -69,6 +73,8 @@ class AdminLiveUsageTest {
     private String nodeName;
     private int busyVmid;
     private int unseenVmid;
+    private UUID busyVm;
+    private UUID foreignVm;
     private List<Map<String, Object>> savedGateway;
 
     @BeforeEach
@@ -96,10 +102,10 @@ class AdminLiveUsageTest {
         nodeName = jdbc.queryForObject("select name from nodes order by id limit 1", String.class);
         busyVmid = 900000 + ThreadLocalRandom.current().nextInt(90000);
         unseenVmid = busyVmid + 1;
-        vm(orgA, course, heavy, "busy-" + tag, "RUNNING", busyVmid);
+        busyVm = vm(orgA, course, heavy, "busy-" + tag, "RUNNING", busyVmid);
         vm(orgA, course, light, "unseen-" + tag, "RUNNING", unseenVmid);
         vm(orgA, course, light, "stopped-" + tag, "STOPPED", null);
-        vm(orgB, otherCourse, heavy, "foreign-" + tag, "RUNNING", unseenVmid + 1);
+        foreignVm = vm(orgB, otherCourse, heavy, "foreign-" + tag, "RUNNING", unseenVmid + 1);
     }
 
     @AfterEach
@@ -188,6 +194,53 @@ class AdminLiveUsageTest {
         live(token(heavy), "").andExpect(status().isForbidden());
     }
 
+    @Test
+    void theDetailPanelReadsTheLastHourOfAVmInScope() throws Exception {
+        when(proxmoxClient.vmRrdData(anyString(), anyString(), anyInt(), eq(RrdTimeframe.HOUR))).thenReturn(List.of(
+                new VmRrdSample(now.getEpochSecond(), 0.5, 2.0, 1024.0, 2048.0, 4096.0, 10.0, 20.0, 1.0, 2.0)));
+        detail(token(admin), "/vms/" + busyVm + "/metrics")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.timeframe").value("HOUR"))
+                .andExpect(jsonPath("$.available").value(true))
+                .andExpect(jsonPath("$.points.length()").value(1));
+        detail(token(admin), "/vms/" + foreignVm + "/metrics?orgId=" + orgA.getPublicId())
+                .andExpect(status().isNotFound());
+        detail(token(heavy), "/vms/" + busyVm + "/metrics").andExpect(status().isForbidden());
+    }
+
+    @Test
+    void anUnreachableHypervisorAnswers503ForTheDetailChart() throws Exception {
+        when(proxmoxClient.vmRrdData(anyString(), anyString(), anyInt(), eq(RrdTimeframe.HOUR)))
+                .thenThrow(new IllegalStateException("down"));
+        detail(token(admin), "/vms/" + busyVm + "/metrics").andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void theDetailPanelListsOnePersonsRequestsOfTheLastHourNewestFirst() throws Exception {
+        detail(token(admin), "/requests?workspaceId=" + course.getPublicId() + "&userId=" + heavy.getPublicId())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.requests.length()").value(2))
+                .andExpect(jsonPath("$.requests[0].status").value("OK"))
+                .andExpect(jsonPath("$.requests[0].model").value("pickle-general"))
+                .andExpect(jsonPath("$.requests[0].keyName").value("live key"))
+                .andExpect(jsonPath("$.requests[0].inputTokens").value(1000))
+                .andExpect(jsonPath("$.requests[0].latencyMs").value(1500))
+                .andExpect(jsonPath("$.requests[1].status").value("RATE_LIMITED"));
+        detail(token(admin), "/requests?workspaceId=" + course.getPublicId() + "&userId=" + light.getPublicId())
+                .andExpect(jsonPath("$.requests.length()").value(1))
+                .andExpect(jsonPath("$.requests[0].status").value("UPSTREAM_ERROR"));
+        detail(token(admin), "/requests?workspaceId=" + otherCourse.getPublicId() + "&userId=" + heavy.getPublicId()
+                + "&orgId=" + orgA.getPublicId())
+                .andExpect(jsonPath("$.requests.length()").value(0));
+        detail(token(admin), "/requests?workspaceId=" + course.getPublicId())
+                .andExpect(jsonPath("$.requests.length()").value(0));
+        detail(token(heavy), "/requests?workspaceId=" + course.getPublicId()).andExpect(status().isForbidden());
+    }
+
+    private ResultActions detail(String token, String path) throws Exception {
+        return mvc.perform(get("/api/v1/admin/live-usage" + path).header("Authorization", "Bearer " + token));
+    }
+
     private ResultActions live(String token, String query) throws Exception {
         return mvc.perform(get("/api/v1/admin/live-usage" + (query.isEmpty() ? "" : "?" + query))
                 .header("Authorization", "Bearer " + token));
@@ -218,7 +271,7 @@ class AdminLiveUsageTest {
                 Timestamp.from(now.minus(minutesAgo, ChronoUnit.MINUTES)));
     }
 
-    private void vm(Org org, Workspace workspace, User holder, String name, String state, Integer vmid) {
+    private UUID vm(Org org, Workspace workspace, User holder, String name, String state, Integer vmid) {
         long requestId = jdbc.queryForObject("""
                 insert into requests(resource_type,workspace_id,org_id,requester_id,purpose,display_name)
                 values('VM',?,?,?,'live usage test','live vm') returning id
@@ -230,6 +283,7 @@ class AdminLiveUsageTest {
                        (select id from os_images order by id limit 1),2,4096,32,?::vm_status,?) returning id
                 """, Long.class, workspace.getId(), org.getId(), requestId, name, name, state, vmid);
         grantOwner("VM", id, holder);
+        return jdbc.queryForObject("select public_id from vms where id = ?", UUID.class, id);
     }
 
     private void grantOwner(String type, long resourceId, User holder) {
