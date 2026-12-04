@@ -1,4 +1,4 @@
-# Authorization matrix for API v0.120.0: 321 operations, seven account roles.
+# Authorization matrix for API v0.121.0: 323 operations, seven account roles.
 # PermissionMatrixTest verifies the operation set, coarse controller role admission,
 # and the unauthenticated boundary. It does not treat a display role as institution authority.
 #
@@ -175,6 +175,8 @@ operations:
   - { id: listAdminCourseReports, method: GET, path: "/admin/course-reports", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: getAdminCourseReport, method: GET, path: "/admin/course-reports/{workspaceId}", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: getAdminLiveUsage, method: GET, path: "/admin/live-usage", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
+  - { id: listAdminLiveRequests, method: GET, path: "/admin/live-usage/requests", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
+  - { id: getAdminLiveVmMetrics, method: GET, path: "/admin/live-usage/vms/{vmId}/metrics", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: getAdminPerformanceOverview, method: GET, path: "/admin/performance/overview", roles: { USER: deny, ORG_VIEWER: deny, ORG_MANAGER: deny, ORG_ADMIN: deny, SYS_VIEWER: deny, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: getAdminLlmCapacity, method: GET, path: "/admin/llm/capacity", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: listAdminOpenRouterModels, method: GET, path: "/admin/llm/openrouter-models", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
