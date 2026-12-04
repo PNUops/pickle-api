@@ -115,6 +115,16 @@ public class ProxmoxClient {
         return call(HttpMethod.GET, builder.build().encode().toUri(), null, CLUSTER_RESOURCES_RESPONSE);
     }
 
+    /**
+     * {@code GET /cluster/resources?type=vm} with the short interactive timeouts.
+     * The admin live view polls this; a stalled hypervisor must not hold the page.
+     */
+    public List<ClusterResource> clusterVmResourcesForLiveView(String apiHost) {
+        URI uri = baseBuilder(apiHost).pathSegment("cluster", "resources").queryParam("type", "vm")
+                .build().encode().toUri();
+        return call(placementObservationClient, HttpMethod.GET, uri, null, CLUSTER_RESOURCES_RESPONSE);
+    }
+
     /** {@code GET /nodes/{n}/status} — live CPU/memory numbers for the admin dashboard. */
     public NodeStatusInfo nodeStatus(String apiHost, String node) {
         return call(HttpMethod.GET, uri(apiHost, "nodes", node, "status"), null, NODE_STATUS_RESPONSE);

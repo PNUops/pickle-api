@@ -10,6 +10,7 @@ import kr.ac.pusan.pickle.common.error.ApiException;
 import kr.ac.pusan.pickle.common.error.FieldValidationError;
 import kr.ac.pusan.pickle.config.ClockConfig;
 import kr.ac.pusan.pickle.common.web.PageResponse;
+import kr.ac.pusan.pickle.inventory.NodeRepository;
 import kr.ac.pusan.pickle.workspace.Workspace;
 import kr.ac.pusan.pickle.workspace.WorkspaceRepository;
 import kr.ac.pusan.pickle.orgs.Org;
@@ -59,6 +60,7 @@ public class AdminVmQueryService {
             "-createdAt", Sort.by(Sort.Order.desc("createdAt")));
 
     private final VmRepository vmRepository;
+    private final NodeRepository nodeRepository;
     private final WorkspaceRepository workspaceRepository;
     private final OrgRepository orgRepository;
     private final VmSettingsService vmSettingsService;
@@ -68,12 +70,13 @@ public class AdminVmQueryService {
     private final kr.ac.pusan.pickle.security.institution.InstitutionResourceQueries institutionQueries;
     private final kr.ac.pusan.pickle.security.institution.ResourceInstitutionPermissions permissions;
 
-    public AdminVmQueryService(VmRepository vmRepository, WorkspaceRepository workspaceRepository,
+    public AdminVmQueryService(VmRepository vmRepository, NodeRepository nodeRepository, WorkspaceRepository workspaceRepository,
             OrgRepository orgRepository, VmSettingsService vmSettingsService,
             VmQueryService vmQueryService, AdminVmAccess adminVmAccess, Clock clock,
             kr.ac.pusan.pickle.security.institution.InstitutionResourceQueries institutionQueries,
             kr.ac.pusan.pickle.security.institution.ResourceInstitutionPermissions permissions) {
         this.vmRepository = vmRepository;
+        this.nodeRepository = nodeRepository;
         this.workspaceRepository = workspaceRepository;
         this.orgRepository = orgRepository;
         this.vmSettingsService = vmSettingsService;
@@ -92,7 +95,13 @@ public class AdminVmQueryService {
         Vm vm = adminVmAccess.requireReadableVm(actor, vmId);
         java.util.Set<String> work = adminVmAccess.allowedWorkIds(actor, vm);
         if (adminVmAccess.canReadMetadata(actor, vm)) {
-            return vmQueryService.supportDetailOf(vm, actor).withInstitutionWorks(work);
+            VmDetailResponse detail = vmQueryService.supportDetailOf(vm, actor).withInstitutionWorks(work);
+            if (actor.role().isSysTier() && vm.getStatus() != VmStatus.DELETED && vm.getNodeId() != null) {
+                return nodeRepository.findById(vm.getNodeId())
+                        .map(node -> detail.withAssignedNode(node.getPublicId(), node.getName()))
+                        .orElse(detail);
+            }
+            return detail;
         }
         Workspace workspace = workspaceRepository.findById(vm.getWorkspaceId()).orElseThrow(AdminVmAccess::vmNotFound);
         Org org = vm.getOrgId() == null ? null : orgRepository.findById(vm.getOrgId()).orElse(null);

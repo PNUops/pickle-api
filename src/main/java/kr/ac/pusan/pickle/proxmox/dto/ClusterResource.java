@@ -6,6 +6,8 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
  * One entry of {@code GET /cluster/resources} (fields we use for placement
  * and reconciliation). {@code vmid}/{@code maxcpu}/{@code tags} are nullable:
  * storage/node entries carry no vmid, and untagged guests omit {@code tags}.
+ * {@code cpu} (share of the allotted cores, 0..1), {@code mem} (bytes) and
+ * {@code uptime} (seconds) are live values; stopped guests omit or zero them.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record ClusterResource(
@@ -17,5 +19,8 @@ public record ClusterResource(
         Long maxmem,
         Integer maxcpu,
         Long maxdisk,
-        String tags) {
+        String tags,
+        Double cpu,
+        Long mem,
+        Long uptime) {
 }
