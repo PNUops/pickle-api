@@ -98,6 +98,7 @@ class InstitutionLlmAuthorizationTest {
                 .andExpect(jsonPath("$.endpointKinds").isEmpty());
         request(observer, "/api/v1/admin/llm/usage?orgId=" + first.getPublicId()).andExpect(status().isForbidden());
         request(observer, "/api/v1/admin/llm/usage/performance?orgId=" + first.getPublicId()).andExpect(status().isForbidden());
+        request(observer, "/api/v1/admin/course-reports?orgId=" + first.getPublicId()).andExpect(status().isForbidden());
     }
 
     @Test
@@ -132,6 +133,7 @@ class InstitutionLlmAuthorizationTest {
                 .andExpect(jsonPath("$.financeVisible").value(true)).andExpect(jsonPath("$.creditLimit").value(1));
         request(full, "/api/v1/admin/llm/usage?orgId=" + second.getPublicId()).andExpect(status().isNotFound());
         request(full, "/api/v1/admin/llm/usage/performance?orgId=" + second.getPublicId()).andExpect(status().isNotFound());
+        request(full, "/api/v1/admin/course-reports?orgId=" + second.getPublicId()).andExpect(status().isNotFound());
         UUID account = jdbc.queryForObject("select a.public_id from openrouter_accounts a join llm_api_keys k on k.openrouter_account_id=a.id where k.public_id=?", UUID.class, foreign);
         request(full, "/api/v1/admin/llm/accounts/" + account).andExpect(status().isNotFound());
     }
@@ -148,6 +150,29 @@ class InstitutionLlmAuthorizationTest {
                 .andExpect(jsonPath("$.consumers.totalItems").value(1)).andExpect(jsonPath("$.consumers.items[0].inputTokens").value(13))
                 .andExpect(jsonPath("$.consumers.items[0].pricedRequests").isEmpty())
                 .andExpect(jsonPath("$.quality.creditMetersTotal").isEmpty());
+    }
+
+    @Test
+    void courseReportsFollowTheObservationWorkspaceScopeAndHideMoneyWithoutCostWork() throws Exception {
+        String suffix = UUID.randomUUID().toString();
+        Workspace seen = workspaces.save(new Workspace(WorkspaceKind.COURSE, "Course seen " + suffix, null));
+        Workspace unseen = workspaces.save(new Workspace(WorkspaceKind.COURSE, "Course unseen " + suffix, null));
+        event(key(first, seen, "course seen key"), 21);
+        event(key(first, unseen, "course unseen key"), 900);
+        rollup.refresh();
+        User observer = selected(first, Set.of(InstitutionWork.LLM_OBSERVE), seen);
+        String body = request(observer, "/api/v1/admin/course-reports?orgId=" + first.getPublicId())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.financeVisible").value(false))
+                .andExpect(jsonPath("$.courses.length()").value(1))
+                .andExpect(jsonPath("$.courses[0].workspaceId").value(seen.getPublicId().toString()))
+                .andExpect(jsonPath("$.courses[0].requests").value(1))
+                .andExpect(jsonPath("$.courses[0].costUsd").isEmpty())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).doesNotContain("Course unseen");
+        request(observer, "/api/v1/admin/course-reports/" + seen.getPublicId()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.totals.costUsd").isEmpty()).andExpect(jsonPath("$.totals.creditLimit").isEmpty());
+        request(observer, "/api/v1/admin/course-reports/" + unseen.getPublicId()).andExpect(status().isNotFound());
     }
 
     @Test

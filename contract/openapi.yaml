@@ -850,6 +850,91 @@ components:
       - "scope"
       - "status"
       type: "object"
+    AdminCourseReportListResponse:
+      properties:
+        courses:
+          items:
+            $ref: "#/components/schemas/CourseReportSummary"
+          type: "array"
+        days:
+          format: "int32"
+          type: "integer"
+        financeVisible:
+          description: "모든 키의 금액을 볼 수 있을 때만 true. false면 금액 필드는 모두 null이에요."
+          type: "boolean"
+        from:
+          format: "date"
+          type: "string"
+        generatedAt:
+          format: "date-time"
+          type: "string"
+        timezone:
+          type: "string"
+        to:
+          format: "date"
+          type: "string"
+      required:
+      - "courses"
+      - "days"
+      - "financeVisible"
+      - "from"
+      - "generatedAt"
+      - "timezone"
+      - "to"
+      type: "object"
+    AdminCourseReportResponse:
+      properties:
+        daily:
+          items:
+            $ref: "#/components/schemas/CourseReportDay"
+          type: "array"
+        days:
+          format: "int32"
+          type: "integer"
+        financeVisible:
+          description: "모든 키의 금액을 볼 수 있을 때만 true. false면 금액 필드는 모두 null이에요."
+          type: "boolean"
+        from:
+          format: "date"
+          type: "string"
+        generatedAt:
+          format: "date-time"
+          type: "string"
+        name:
+          type: "string"
+        ownerNames:
+          items:
+            type: "string"
+          type: "array"
+        students:
+          description: "기간 사용량이 많은 순. 소유자가 없는 키와 VM은 userId가 null인 한 줄로 모여요."
+          items:
+            $ref: "#/components/schemas/CourseReportStudent"
+          type: "array"
+        timezone:
+          type: "string"
+        to:
+          format: "date"
+          type: "string"
+        totals:
+          $ref: "#/components/schemas/CourseReportTotals"
+        workspaceId:
+          format: "uuid"
+          type: "string"
+      required:
+      - "daily"
+      - "days"
+      - "financeVisible"
+      - "from"
+      - "generatedAt"
+      - "name"
+      - "ownerNames"
+      - "students"
+      - "timezone"
+      - "to"
+      - "totals"
+      - "workspaceId"
+      type: "object"
     AdminDomainRootView:
       properties:
         allowedWorkIds:
@@ -4580,6 +4665,231 @@ components:
       - "consentedAt"
       - "docType"
       - "version"
+      type: "object"
+    CourseReportDay:
+      properties:
+        costUsd:
+          type:
+          - "number"
+          - "null"
+        day:
+          format: "date"
+          type: "string"
+        inputTokens:
+          format: "int64"
+          type: "integer"
+        outputTokens:
+          format: "int64"
+          type: "integer"
+        requests:
+          format: "int64"
+          type: "integer"
+      required:
+      - "day"
+      - "inputTokens"
+      - "outputTokens"
+      - "requests"
+      type: "object"
+    CourseReportStudent:
+      properties:
+        activeKeyCount:
+          format: "int32"
+          type: "integer"
+        costUsd:
+          type:
+          - "number"
+          - "null"
+        creditLimit:
+          type:
+          - "number"
+          - "null"
+        creditUsage:
+          type:
+          - "number"
+          - "null"
+        dailyTokens:
+          description: "사용 중인 키 중 가장 낮은 일일 토큰 한도. 한도가 없으면 null"
+          format: "int64"
+          type:
+          - "integer"
+          - "null"
+        diskGb:
+          format: "int64"
+          type: "integer"
+        inputTokens:
+          format: "int64"
+          type: "integer"
+        keyCount:
+          format: "int32"
+          type: "integer"
+        lastUsedDay:
+          format: "date"
+          type:
+          - "string"
+          - "null"
+        memoryMb:
+          format: "int64"
+          type: "integer"
+        name:
+          type:
+          - "string"
+          - "null"
+        outputTokens:
+          format: "int64"
+          type: "integer"
+        quotaExhausted:
+          description: "사용 중인 키 하나라도 오늘 토큰 한도에 닿았으면 true"
+          type: "boolean"
+        requests:
+          format: "int64"
+          type: "integer"
+        runningVmCount:
+          format: "int32"
+          type: "integer"
+        userId:
+          description: "소유자가 없는 키와 VM을 모은 줄이면 null"
+          format: "uuid"
+          type:
+          - "string"
+          - "null"
+        vcpu:
+          format: "int64"
+          type: "integer"
+        vmCount:
+          format: "int32"
+          type: "integer"
+      required:
+      - "activeKeyCount"
+      - "diskGb"
+      - "inputTokens"
+      - "keyCount"
+      - "memoryMb"
+      - "outputTokens"
+      - "quotaExhausted"
+      - "requests"
+      - "runningVmCount"
+      - "vcpu"
+      - "vmCount"
+      type: "object"
+    CourseReportSummary:
+      properties:
+        activeStudents:
+          description: "기간 안에 LLM을 한 번 이상 쓴 학생 수"
+          format: "int64"
+          type: "integer"
+        costUsd:
+          description: "기간 안 요청별 보고 금액(USD) 합계. 금액을 볼 수 없으면 null"
+          type:
+          - "number"
+          - "null"
+        inputTokens:
+          format: "int64"
+          type: "integer"
+        lastUsedDay:
+          description: "마지막으로 LLM을 쓴 날(KST). 기록이 없으면 null"
+          format: "date"
+          type:
+          - "string"
+          - "null"
+        memoryMb:
+          format: "int64"
+          type: "integer"
+        name:
+          type: "string"
+        outputTokens:
+          format: "int64"
+          type: "integer"
+        ownerNames:
+          description: "워크스페이스 소유자(담당 교수 등) 이름"
+          items:
+            type: "string"
+          type: "array"
+        requests:
+          format: "int64"
+          type: "integer"
+        runningVmCount:
+          format: "int64"
+          type: "integer"
+        students:
+          description: "LLM 키나 VM을 가진 학생 수"
+          format: "int64"
+          type: "integer"
+        vcpu:
+          format: "int64"
+          type: "integer"
+        vmCount:
+          format: "int64"
+          type: "integer"
+        workspaceId:
+          format: "uuid"
+          type: "string"
+      required:
+      - "activeStudents"
+      - "inputTokens"
+      - "memoryMb"
+      - "name"
+      - "outputTokens"
+      - "ownerNames"
+      - "requests"
+      - "runningVmCount"
+      - "students"
+      - "vcpu"
+      - "vmCount"
+      - "workspaceId"
+      type: "object"
+    CourseReportTotals:
+      properties:
+        activeStudents:
+          format: "int64"
+          type: "integer"
+        costUsd:
+          type:
+          - "number"
+          - "null"
+        creditLimit:
+          description: "사용 중인 키의 유료 모델 한도(USD) 합계"
+          type:
+          - "number"
+          - "null"
+        creditUsage:
+          description: "사용 중인 키의 유료 모델 누적 사용(USD) 합계"
+          type:
+          - "number"
+          - "null"
+        inputTokens:
+          format: "int64"
+          type: "integer"
+        memoryMb:
+          format: "int64"
+          type: "integer"
+        outputTokens:
+          format: "int64"
+          type: "integer"
+        requests:
+          format: "int64"
+          type: "integer"
+        runningVmCount:
+          format: "int64"
+          type: "integer"
+        students:
+          format: "int64"
+          type: "integer"
+        vcpu:
+          format: "int64"
+          type: "integer"
+        vmCount:
+          format: "int64"
+          type: "integer"
+      required:
+      - "activeStudents"
+      - "inputTokens"
+      - "memoryMb"
+      - "outputTokens"
+      - "requests"
+      - "runningVmCount"
+      - "students"
+      - "vcpu"
+      - "vmCount"
       type: "object"
     CreatableWorkspaceKind:
       enum:
@@ -15940,7 +16250,7 @@ info:
   description: "부산대학교 클라우드 플랫폼 Pickle의 REST API예요. JWT Bearer로 인증해요. 오류 응답은 RFC 9457\
     \ problem+json(Problem 스키마)을 따라요."
   title: "Pickle API"
-  version: "0.118.0"
+  version: "0.119.0"
 openapi: "3.1.0"
 paths:
   /admin/announcements:
@@ -16443,6 +16753,86 @@ paths:
           description: "오류: 상태 코드와 무관하게 Problem 형태"
       tags:
       - "admin-publishing-controller"
+  /admin/course-reports:
+    get:
+      description: "권한 범위의 교과 워크스페이스마다 기간 LLM 사용량과 학생 수, VM 현황을 한 줄로 읽어요. LLM 사용량\
+        \ 화면과 같은 키 범위를 따르고, 모든 키의 금액을 볼 수 있을 때만 금액을 채워요."
+      operationId: "listAdminCourseReports"
+      parameters:
+      - description: "조회할 기관이에요. 기관 계층에서는 맡은 기관만 지정할 수 있어요."
+        in: "query"
+        name: "orgId"
+        required: false
+        schema:
+          format: "uuid"
+          type: "string"
+      - description: "조회 기간. 7, 30, 90 중 하나"
+        in: "query"
+        name: "days"
+        required: false
+        schema:
+          default: 7
+          format: "int32"
+          type: "integer"
+      responses:
+        "200":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/AdminCourseReportListResponse"
+          description: "OK"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "오류: 상태 코드와 무관하게 Problem 형태"
+      summary: "교과 워크스페이스 사용 리포트 목록"
+      tags:
+      - "admin"
+  /admin/course-reports/{workspaceId}:
+    get:
+      description: "교과 워크스페이스 하나의 기간 합계와 일별 추이, 학생별 LLM 사용량과 한도, 보유 VM을 읽어요. 학생은 키\
+        와 VM의 소유자 기준이에요."
+      operationId: "getAdminCourseReport"
+      parameters:
+      - in: "path"
+        name: "workspaceId"
+        required: true
+        schema:
+          format: "uuid"
+          type: "string"
+      - description: "조회할 기관이에요. 기관 계층에서는 맡은 기관만 지정할 수 있어요."
+        in: "query"
+        name: "orgId"
+        required: false
+        schema:
+          format: "uuid"
+          type: "string"
+      - description: "조회 기간. 7, 30, 90 중 하나"
+        in: "query"
+        name: "days"
+        required: false
+        schema:
+          default: 7
+          format: "int32"
+          type: "integer"
+      responses:
+        "200":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/AdminCourseReportResponse"
+          description: "OK"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "오류: 상태 코드와 무관하게 Problem 형태"
+      summary: "교과 워크스페이스 사용 리포트"
+      tags:
+      - "admin"
   /admin/domain-roots:
     get:
       description: "허용된 루트 도메인과 승인 정책을 조회해요. 전체 카탈로그 조회 권한이 있으면 모든 루트를 볼 수 있어요. 기관\
