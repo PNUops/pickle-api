@@ -1,0 +1,257 @@
+package kr.ac.pusan.pickle.admin;
+
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.startsWith;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+import kr.ac.pusan.pickle.orgs.Org;
+import kr.ac.pusan.pickle.orgs.OrgRepository;
+import kr.ac.pusan.pickle.proxmox.ProxmoxClient;
+import kr.ac.pusan.pickle.proxmox.dto.ClusterResource;
+import kr.ac.pusan.pickle.security.JwtService;
+import kr.ac.pusan.pickle.support.EmbeddedPostgresConfig;
+import kr.ac.pusan.pickle.support.SeedFixtures;
+import kr.ac.pusan.pickle.user.User;
+import kr.ac.pusan.pickle.user.UserRepository;
+import kr.ac.pusan.pickle.user.UserRole;
+import kr.ac.pusan.pickle.user.UserStatus;
+import kr.ac.pusan.pickle.workspace.Workspace;
+import kr.ac.pusan.pickle.workspace.WorkspaceKind;
+import kr.ac.pusan.pickle.workspace.WorkspaceRepository;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Import(EmbeddedPostgresConfig.class)
+class AdminLiveUsageTest {
+    @Autowired private MockMvc mvc;
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private UserRepository users;
+    @Autowired private OrgRepository orgs;
+    @Autowired private WorkspaceRepository workspaces;
+    @Autowired private JwtService jwt;
+    @Autowired private AdminLiveUsageService service;
+
+    @MockitoBean
+    private ProxmoxClient proxmoxClient;
+
+    private final Instant now = Instant.now();
+    private Org orgA;
+    private User admin;
+    private User heavy;
+    private User light;
+    private Workspace course;
+    private Workspace otherCourse;
+    private String nodeName;
+    private int busyVmid;
+    private int unseenVmid;
+    private List<Map<String, Object>> savedGateway;
+
+    @BeforeEach
+    void setUp() {
+        service.forgetResources();
+        savedGateway = jdbc.queryForList("select * from llm_gateway_state");
+        String tag = UUID.randomUUID().toString().substring(0, 8);
+        orgA = orgs.save(new Org("Live A " + tag, null));
+        Org orgB = orgs.save(new Org("Live B " + tag, null));
+        admin = user("Live admin", UserRole.ORG_ADMIN, orgA);
+        heavy = user("Live heavy", UserRole.USER, null);
+        light = user("Live light", UserRole.USER, null);
+        course = workspaces.save(new Workspace(WorkspaceKind.COURSE, "Live course " + tag, null));
+        otherCourse = workspaces.save(new Workspace(WorkspaceKind.COURSE, "Live foreign " + tag, null));
+
+        long heavyKey = key(orgA, course, heavy);
+        long lightKey = key(orgA, course, light);
+        long foreignKey = key(orgB, otherCourse, heavy);
+        event(heavyKey, 2, "OK", 1000, 200, 1500);
+        event(heavyKey, 10, "RATE_LIMITED", 0, 0, 5);
+        event(lightKey, 30, "UPSTREAM_ERROR", 50, 0, 60000);
+        event(lightKey, 90, "OK", 999, 999, 10);
+        event(foreignKey, 1, "OK", 7, 7, 7);
+
+        nodeName = jdbc.queryForObject("select name from nodes order by id limit 1", String.class);
+        busyVmid = 900000 + ThreadLocalRandom.current().nextInt(90000);
+        unseenVmid = busyVmid + 1;
+        vm(orgA, course, heavy, "busy-" + tag, "RUNNING", busyVmid);
+        vm(orgA, course, light, "unseen-" + tag, "RUNNING", unseenVmid);
+        vm(orgA, course, light, "stopped-" + tag, "STOPPED", null);
+        vm(orgB, otherCourse, heavy, "foreign-" + tag, "RUNNING", unseenVmid + 1);
+    }
+
+    @AfterEach
+    void restoreGateway() {
+        jdbc.update("delete from llm_gateway_state");
+        for (Map<String, Object> row : savedGateway) {
+            String columns = String.join(",", row.keySet());
+            String marks = String.join(",", java.util.Collections.nCopies(row.size(), "?"));
+            jdbc.update("insert into llm_gateway_state(" + columns + ") values (" + marks + ")",
+                    row.values().toArray());
+        }
+    }
+
+    @Test
+    void recentRequestsAreCountedPerWindowWithinTheCallersScope() throws Exception {
+        live(token(admin), "orgId=" + orgA.getPublicId())
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.llm.windows.length()").value(3))
+                .andExpect(jsonPath("$.llm.windows[0].minutes").value(5))
+                .andExpect(jsonPath("$.llm.windows[0].requests").value(1))
+                .andExpect(jsonPath("$.llm.windows[0].avgLatencyMs").value(1500))
+                .andExpect(jsonPath("$.llm.windows[1].requests").value(2))
+                .andExpect(jsonPath("$.llm.windows[1].rateLimited").value(1))
+                .andExpect(jsonPath("$.llm.windows[2].requests").value(3))
+                .andExpect(jsonPath("$.llm.windows[2].failed").value(1))
+                .andExpect(jsonPath("$.llm.windows[2].succeeded").value(1))
+                .andExpect(jsonPath("$.llm.windows[2].inputTokens").value(1050))
+                .andExpect(jsonPath("$.llm.windows[2].activeKeys").value(2))
+                .andExpect(jsonPath("$.llm.minutes.length()").value(60))
+                .andExpect(jsonPath("$.llm.topConsumers.length()").value(1))
+                .andExpect(jsonPath("$.llm.topConsumers[0].name").value("Live heavy"))
+                .andExpect(jsonPath("$.llm.topConsumers[0].workspaceName").value(course.getName()))
+                .andExpect(jsonPath("$.llm.topConsumers[0].requests").value(2))
+                .andExpect(jsonPath("$.llm.topConsumers[0].tokens").value(1200))
+                .andExpect(jsonPath("$.llm.topConsumers[0].rateLimited").value(1))
+                .andExpect(jsonPath("$.llm.lastRequestAt").exists());
+    }
+
+    @Test
+    void runningVmsCarryLiveUsageAndMissingGuestsMarkTheAnswerIncomplete() throws Exception {
+        when(proxmoxClient.clusterVmResourcesForLiveView(anyString())).thenReturn(List.of(
+                new ClusterResource(busyVmid, "busy", "running", "qemu", nodeName, 4L * 1024 * 1024 * 1024, 2,
+                        32L, null, 0.9, 2L * 1024 * 1024 * 1024, 3600L)));
+        live(token(admin), "")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vms.total").value(3))
+                .andExpect(jsonPath("$.vms.running").value(2))
+                .andExpect(jsonPath("$.vms.runningVcpu").value(4))
+                .andExpect(jsonPath("$.vms.measured").value(1))
+                .andExpect(jsonPath("$.vms.busy").value(1))
+                .andExpect(jsonPath("$.vms.complete").value(false))
+                .andExpect(jsonPath("$.vms.top.length()").value(2))
+                .andExpect(jsonPath("$.vms.top[0].ownerName").value("Live heavy"))
+                .andExpect(jsonPath("$.vms.top[0].cpuPercent").value(90.0))
+                .andExpect(jsonPath("$.vms.top[0].memoryPercent").value(50.0))
+                .andExpect(jsonPath("$.vms.top[0].uptimeSeconds").value(3600))
+                .andExpect(jsonPath("$.vms.top[1].cpuPercent").doesNotExist())
+                .andExpect(jsonPath("$.vms.top[*].name").value(not(hasItem(startsWith("foreign-")))));
+    }
+
+    @Test
+    void anUnreachableHypervisorLeavesUsageEmptyInsteadOfFailing() throws Exception {
+        when(proxmoxClient.clusterVmResourcesForLiveView(anyString())).thenThrow(new IllegalStateException("down"));
+        live(token(admin), "")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vms.running").value(2))
+                .andExpect(jsonPath("$.vms.measured").value(0))
+                .andExpect(jsonPath("$.vms.complete").value(false))
+                .andExpect(jsonPath("$.vms.top.length()").value(2));
+    }
+
+    @Test
+    void gatewayInFlightIsShownOnlyWhileItsReportIsFresh() throws Exception {
+        jdbc.update("delete from llm_gateway_state");
+        jdbc.update("insert into llm_gateway_state(id, in_flight, max_in_flight, last_contact_at) values (true, 3, 8, ?)",
+                Timestamp.from(now));
+        live(token(admin), "")
+                .andExpect(jsonPath("$.llm.gateway.inFlight").value(3))
+                .andExpect(jsonPath("$.llm.gateway.maxInFlight").value(8));
+        jdbc.update("update llm_gateway_state set last_contact_at = ?", Timestamp.from(now.minus(5, ChronoUnit.MINUTES)));
+        live(token(admin), "").andExpect(jsonPath("$.llm.gateway").doesNotExist());
+    }
+
+    @Test
+    void plainUsersAreRefused() throws Exception {
+        live(token(heavy), "").andExpect(status().isForbidden());
+    }
+
+    private ResultActions live(String token, String query) throws Exception {
+        return mvc.perform(get("/api/v1/admin/live-usage" + (query.isEmpty() ? "" : "?" + query))
+                .header("Authorization", "Bearer " + token));
+    }
+
+    private long key(Org org, Workspace workspace, User holder) {
+        long requestId = jdbc.queryForObject("""
+                insert into requests(resource_type,workspace_id,org_id,requester_id,purpose,display_name)
+                values('LLM_API_KEY',?,?,?,'live usage test','live key') returning id
+                """, Long.class, workspace.getId(), org.getId(), holder.getId());
+        String hash = UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "");
+        UUID publicId = jdbc.queryForObject("""
+                insert into llm_api_keys(workspace_id,org_id,request_id,name,token_hash,token_prefix,status,
+                                         credit_limit,quota_exhausted,created_by)
+                values(?,?,?,'live key',?,'pickle-test','ACTIVE',0,false,?) returning public_id
+                """, UUID.class, workspace.getId(), org.getId(), requestId, hash, admin.getId());
+        long id = SeedFixtures.internalId(jdbc, "llm_api_keys", publicId);
+        grantOwner("LLM_API_KEY", id, holder);
+        return id;
+    }
+
+    private void event(long keyId, int minutesAgo, String status, int input, int output, long latencyMs) {
+        jdbc.update("""
+                insert into llm_usage_events(event_id,key_id,public_model_name,status,input_tokens,output_tokens,
+                                             latency_ms,requested_at)
+                values(?,?,'pickle-general',?,?,?,?,?)
+                """, UUID.randomUUID().toString(), keyId, status, input, output, latencyMs,
+                Timestamp.from(now.minus(minutesAgo, ChronoUnit.MINUTES)));
+    }
+
+    private void vm(Org org, Workspace workspace, User holder, String name, String state, Integer vmid) {
+        long requestId = jdbc.queryForObject("""
+                insert into requests(resource_type,workspace_id,org_id,requester_id,purpose,display_name)
+                values('VM',?,?,?,'live usage test','live vm') returning id
+                """, Long.class, workspace.getId(), org.getId(), holder.getId());
+        long id = jdbc.queryForObject("""
+                insert into vms(node_id,workspace_id,org_id,request_id,name,hostname,image_id,vcpu,memory_mb,disk_gb,
+                                status,proxmox_vmid)
+                values((select id from nodes order by id limit 1),?,?,?,?,?,
+                       (select id from os_images order by id limit 1),2,4096,32,?::vm_status,?) returning id
+                """, Long.class, workspace.getId(), org.getId(), requestId, name, name, state, vmid);
+        grantOwner("VM", id, holder);
+    }
+
+    private void grantOwner(String type, long resourceId, User holder) {
+        jdbc.update("""
+                insert into resource_access_grants(resource_type,resource_id,grantee_type,user_id,role)
+                values(?::resource_type,?,'USER'::access_grantee_type,?,'OWNER'::resource_role)
+                """, type, resourceId, holder.getId());
+    }
+
+    private User user(String name, UserRole role, Org org) {
+        User user = new User("live-" + UUID.randomUUID() + "@pusan.ac.kr", "{test-no-login}", name);
+        user.setRole(role);
+        user.setStatus(UserStatus.ACTIVE);
+        user.setEmailVerifiedAt(Instant.now());
+        User saved = users.save(user);
+        if (org != null) {
+            SeedFixtures.grantOrgRole(jdbc, saved.getId(), org.getId(), role);
+        }
+        return saved;
+    }
+
+    private String token(User user) {
+        return jwt.createAccessToken(user);
+    }
+}

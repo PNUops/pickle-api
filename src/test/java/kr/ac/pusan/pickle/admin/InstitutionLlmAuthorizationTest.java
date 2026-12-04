@@ -99,6 +99,7 @@ class InstitutionLlmAuthorizationTest {
         request(observer, "/api/v1/admin/llm/usage?orgId=" + first.getPublicId()).andExpect(status().isForbidden());
         request(observer, "/api/v1/admin/llm/usage/performance?orgId=" + first.getPublicId()).andExpect(status().isForbidden());
         request(observer, "/api/v1/admin/course-reports?orgId=" + first.getPublicId()).andExpect(status().isForbidden());
+        request(observer, "/api/v1/admin/live-usage?orgId=" + first.getPublicId()).andExpect(status().isForbidden());
     }
 
     @Test
@@ -134,6 +135,7 @@ class InstitutionLlmAuthorizationTest {
         request(full, "/api/v1/admin/llm/usage?orgId=" + second.getPublicId()).andExpect(status().isNotFound());
         request(full, "/api/v1/admin/llm/usage/performance?orgId=" + second.getPublicId()).andExpect(status().isNotFound());
         request(full, "/api/v1/admin/course-reports?orgId=" + second.getPublicId()).andExpect(status().isNotFound());
+        request(full, "/api/v1/admin/live-usage?orgId=" + second.getPublicId()).andExpect(status().isNotFound());
         UUID account = jdbc.queryForObject("select a.public_id from openrouter_accounts a join llm_api_keys k on k.openrouter_account_id=a.id where k.public_id=?", UUID.class, foreign);
         request(full, "/api/v1/admin/llm/accounts/" + account).andExpect(status().isNotFound());
     }
@@ -145,6 +147,10 @@ class InstitutionLlmAuthorizationTest {
         User observer = selected(first, Set.of(InstitutionWork.LLM_OBSERVE), one);
         request(observer, "/api/v1/admin/llm/metrics?orgId=" + first.getPublicId()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalEvents").value(1));
+        request(observer, "/api/v1/admin/live-usage?orgId=" + first.getPublicId()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.llm.windows[2].requests").value(1))
+                .andExpect(jsonPath("$.llm.windows[2].inputTokens").value(13))
+                .andExpect(jsonPath("$.llm.topConsumers.length()").value(1));
         rollup.refresh();
         request(observer, "/api/v1/admin/llm/usage?orgId=" + first.getPublicId() + "&top=1").andExpect(status().isOk())
                 .andExpect(jsonPath("$.consumers.totalItems").value(1)).andExpect(jsonPath("$.consumers.items[0].inputTokens").value(13))
