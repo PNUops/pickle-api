@@ -1090,6 +1090,25 @@ components:
       - "SYS_MANAGER"
       - "SYS_ADMIN"
       type: "string"
+    AdminLiveUsageResponse:
+      description: "관리자 실시간 현황. 최근 LLM 요청과 지금 켜져 있는 VM의 사용률이에요. LLM 요청은 끝난 뒤에 기록되므\
+        로 진행 중인 요청은 끝날 때 나타나요."
+      properties:
+        generatedAt:
+          description: "응답을 만든 시각"
+          format: "date-time"
+          type: "string"
+        llm:
+          $ref: "#/components/schemas/LiveLlm"
+          description: "최근 LLM 요청"
+        vms:
+          $ref: "#/components/schemas/LiveVms"
+          description: "VM 현재 상태"
+      required:
+      - "generatedAt"
+      - "llm"
+      - "vms"
+      type: "object"
     AdminLlmAccountKeyUsageResponse:
       properties:
         attributedCostUsd:
@@ -7217,6 +7236,283 @@ components:
       - "memoryMeasuredNodeCount"
       - "nodeCount"
       - "storageMeasuredNodeCount"
+      type: "object"
+    LiveGateway:
+      description: "게이트웨이가 보고한 동시 처리 상태. 모든 기관의 요청을 합친 값이에요."
+      properties:
+        inFlight:
+          description: "지금 처리 중인 요청 수"
+          format: "int32"
+          type: "integer"
+        maxInFlight:
+          description: "게이트웨이 동시 처리 상한. 보고가 없으면 null"
+          format: "int32"
+          type:
+          - "integer"
+          - "null"
+        reportedAt:
+          description: "게이트웨이가 마지막으로 보고한 시각"
+          format: "date-time"
+          type: "string"
+      required:
+      - "inFlight"
+      - "reportedAt"
+      type: "object"
+    LiveLlm:
+      description: "최근 LLM 요청 요약"
+      properties:
+        gateway:
+          anyOf:
+          - $ref: "#/components/schemas/LiveGateway"
+          - type: "null"
+          description: "게이트웨이가 30초 안에 보고한 처리 중 요청 수. 보고가 없거나 오래되면 null"
+        lastRequestAt:
+          description: "범위 안의 마지막 요청 시각. 최근 60분에 요청이 없으면 null"
+          format: "date-time"
+          type:
+          - "string"
+          - "null"
+        minutes:
+          description: "최근 60분의 분 단위 추이. 오래된 순서이고 빈 분도 0으로 채워요."
+          items:
+            $ref: "#/components/schemas/LiveLlmMinute"
+          type: "array"
+        topConsumers:
+          description: "최근 15분 동안 요청이 많은 키 소유자. 최대 10명이에요."
+          items:
+            $ref: "#/components/schemas/LiveLlmConsumer"
+          type: "array"
+        windows:
+          description: "최근 5분, 15분, 60분 합계"
+          items:
+            $ref: "#/components/schemas/LiveLlmWindow"
+          type: "array"
+      required:
+      - "minutes"
+      - "topConsumers"
+      - "windows"
+      type: "object"
+    LiveLlmConsumer:
+      description: "최근 15분 동안 요청을 보낸 키 소유자 한 명과 그 워크스페이스"
+      properties:
+        failed:
+          description: "그 밖의 이유로 실패한 요청 수"
+          format: "int64"
+          type: "integer"
+        lastRequestAt:
+          description: "마지막 요청 시각"
+          format: "date-time"
+          type: "string"
+        name:
+          description: "소유자 이름. 소유자가 없으면 null"
+          type:
+          - "string"
+          - "null"
+        rateLimited:
+          description: "한도 초과로 거절된 요청 수"
+          format: "int64"
+          type: "integer"
+        requests:
+          description: "끝난 요청 수"
+          format: "int64"
+          type: "integer"
+        tokens:
+          description: "입력과 출력 토큰 합"
+          format: "int64"
+          type: "integer"
+        userId:
+          description: "소유자 사용자 ID. 소유자가 없으면 null"
+          format: "uuid"
+          type:
+          - "string"
+          - "null"
+        workspaceId:
+          description: "키가 속한 워크스페이스 ID"
+          format: "uuid"
+          type: "string"
+        workspaceName:
+          description: "키가 속한 워크스페이스 이름"
+          type: "string"
+      required:
+      - "failed"
+      - "lastRequestAt"
+      - "rateLimited"
+      - "requests"
+      - "tokens"
+      - "workspaceId"
+      - "workspaceName"
+      type: "object"
+    LiveLlmMinute:
+      description: "1분 동안의 LLM 요청"
+      properties:
+        minute:
+          description: "분의 시작 시각"
+          format: "date-time"
+          type: "string"
+        problems:
+          description: "한도 초과와 실패를 합친 요청 수"
+          format: "int64"
+          type: "integer"
+        requests:
+          description: "끝난 요청 수"
+          format: "int64"
+          type: "integer"
+        tokens:
+          description: "입력과 출력 토큰 합"
+          format: "int64"
+          type: "integer"
+      required:
+      - "minute"
+      - "problems"
+      - "requests"
+      - "tokens"
+      type: "object"
+    LiveLlmWindow:
+      description: "한 구간의 LLM 요청 합계"
+      properties:
+        activeKeys:
+          description: "요청을 보낸 키 수"
+          format: "int64"
+          type: "integer"
+        avgLatencyMs:
+          description: "성공한 요청의 평균 응답 시간(ms). 성공한 요청이 없으면 null"
+          format: "int64"
+          type:
+          - "integer"
+          - "null"
+        failed:
+          description: "그 밖의 이유로 실패한 요청 수"
+          format: "int64"
+          type: "integer"
+        inputTokens:
+          description: "입력 토큰"
+          format: "int64"
+          type: "integer"
+        minutes:
+          description: "구간 길이(분). 5, 15, 60"
+          format: "int32"
+          type: "integer"
+        outputTokens:
+          description: "출력 토큰"
+          format: "int64"
+          type: "integer"
+        rateLimited:
+          description: "한도 초과로 거절된 요청 수"
+          format: "int64"
+          type: "integer"
+        requests:
+          description: "끝난 요청 수"
+          format: "int64"
+          type: "integer"
+        succeeded:
+          description: "성공한 요청 수"
+          format: "int64"
+          type: "integer"
+      required:
+      - "activeKeys"
+      - "failed"
+      - "inputTokens"
+      - "minutes"
+      - "outputTokens"
+      - "rateLimited"
+      - "requests"
+      - "succeeded"
+      type: "object"
+    LiveVm:
+      description: "켜져 있는 VM 하나의 현재 사용률"
+      properties:
+        cpuPercent:
+          description: "CPU 사용률(%). 할당 vCPU 대비이고 읽지 못하면 null"
+          format: "double"
+          type:
+          - "number"
+          - "null"
+        memoryMb:
+          description: "할당 메모리(MB)"
+          format: "int32"
+          type: "integer"
+        memoryPercent:
+          description: "메모리 사용률(%). 읽지 못하면 null"
+          format: "double"
+          type:
+          - "number"
+          - "null"
+        name:
+          description: "VM 이름"
+          type: "string"
+        ownerName:
+          description: "소유자 이름. 소유자가 없으면 null"
+          type:
+          - "string"
+          - "null"
+        uptimeSeconds:
+          description: "켜진 뒤 지난 시간(초). 읽지 못하면 null"
+          format: "int64"
+          type:
+          - "integer"
+          - "null"
+        vcpu:
+          description: "할당 vCPU"
+          format: "int32"
+          type: "integer"
+        vmId:
+          description: "VM ID"
+          format: "uuid"
+          type: "string"
+        workspaceName:
+          description: "워크스페이스 이름"
+          type: "string"
+      required:
+      - "memoryMb"
+      - "name"
+      - "vcpu"
+      - "vmId"
+      - "workspaceName"
+      type: "object"
+    LiveVms:
+      description: "VM 현재 상태"
+      properties:
+        busy:
+          description: "CPU 사용률이 80% 이상인 VM 수"
+          format: "int32"
+          type: "integer"
+        complete:
+          description: "켜져 있는 VM 중 사용률을 읽지 못한 VM이 있으면 false"
+          type: "boolean"
+        measured:
+          description: "하이퍼바이저에서 사용률을 읽은 VM 수"
+          format: "int32"
+          type: "integer"
+        running:
+          description: "켜져 있는 VM 수"
+          format: "int32"
+          type: "integer"
+        runningMemoryMb:
+          description: "켜져 있는 VM의 메모리 합(MB)"
+          format: "int64"
+          type: "integer"
+        runningVcpu:
+          description: "켜져 있는 VM의 vCPU 합"
+          format: "int64"
+          type: "integer"
+        top:
+          description: "CPU 사용률이 높은 VM. 최대 10개이고 사용률을 읽지 못한 VM은 뒤에 와요."
+          items:
+            $ref: "#/components/schemas/LiveVm"
+          type: "array"
+        total:
+          description: "범위 안의 VM 수. 삭제된 VM은 빼요."
+          format: "int32"
+          type: "integer"
+      required:
+      - "busy"
+      - "complete"
+      - "measured"
+      - "running"
+      - "runningMemoryMb"
+      - "runningVcpu"
+      - "top"
+      - "total"
       type: "object"
     LlmAccountImpact:
       description: "현재 캐시의 계정 배정과 같은 기준으로 계산한 변경 후 값이에요. 실제 다음 리셋이나 공급자 적용, 계정 전체\
@@ -16250,7 +16546,7 @@ info:
   description: "부산대학교 클라우드 플랫폼 Pickle의 REST API예요. JWT Bearer로 인증해요. 오류 응답은 RFC 9457\
     \ problem+json(Problem 스키마)을 따라요."
   title: "Pickle API"
-  version: "0.119.0"
+  version: "0.120.0"
 openapi: "3.1.0"
 paths:
   /admin/announcements:
@@ -17546,6 +17842,36 @@ paths:
           description: "오류: 상태 코드와 무관하게 Problem 형태"
       tags:
       - "admin-ip-allocation-controller"
+  /admin/live-usage:
+    get:
+      description: "최근 60분의 LLM 요청과 지금 켜져 있는 VM의 CPU, 메모리 사용률을 읽어요. LLM은 LLM 사용량 화\
+        면과 같은 키 범위를, VM은 VM 조회 범위를 따라요. LLM 요청은 끝난 뒤에 기록되고, VM 사용률은 하이퍼바이저에서 최대 10초\
+        \ 전 값을 읽어요."
+      operationId: "getAdminLiveUsage"
+      parameters:
+      - description: "조회할 기관이에요. 기관 계층에서는 맡은 기관만 지정할 수 있어요."
+        in: "query"
+        name: "orgId"
+        required: false
+        schema:
+          format: "uuid"
+          type: "string"
+      responses:
+        "200":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/AdminLiveUsageResponse"
+          description: "OK"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "오류: 상태 코드와 무관하게 Problem 형태"
+      summary: "관리자 실시간 현황"
+      tags:
+      - "admin"
   /admin/llm/accounts:
     get:
       description: "관리 범위의 OpenRouter 사업 계정과 관리용 키 상태를 조회해요. 인증 정보와 vendor 내부 식별자는\
