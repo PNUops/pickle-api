@@ -28,6 +28,7 @@ import kr.ac.pusan.pickle.proxmox.dto.TaskStatus;
 import kr.ac.pusan.pickle.proxmox.dto.VmRrdSample;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -93,9 +94,16 @@ public class ProxmoxClient {
     private final ProxmoxProperties properties;
     private final RestClient restClient;
     private final RestClient placementObservationClient;
+    private final VmNodeHandoffFence handoffFence;
 
     public ProxmoxClient(ProxmoxProperties properties) {
+        this(properties, null);
+    }
+
+    @Autowired
+    public ProxmoxClient(ProxmoxProperties properties, VmNodeHandoffFence handoffFence) {
         this.properties = properties;
+        this.handoffFence = handoffFence;
         this.restClient = RestClient.builder()
                 .requestFactory(requestFactory(properties))
                 .build();
@@ -244,6 +252,32 @@ public class ProxmoxClient {
                 .queryParam("source", "active").queryParam("limit", 500)
                 .build().encode().toUri(), null,
                 new TypeReference<Envelope<List<Map<String, Object>>>>() {});
+    }
+
+    /** Exact VM migration history, used only to help resolve an unrecorded dispatch. */
+    public List<Map<String, Object>> vmMigrationTaskHistory(String apiHost, String node, int vmid, long since) {
+        URI uri = baseBuilder(apiHost).pathSegment("nodes", node, "tasks")
+                .queryParam("source", "all").queryParam("vmid", vmid)
+                .queryParam("typefilter", "qmigrate").queryParam("since", since)
+                .queryParam("limit", 100).build().encode().toUri();
+        List<Map<String, Object>> data = call(HttpMethod.GET, uri, null,
+                new TypeReference<Envelope<List<Map<String, Object>>>>() {});
+        if (data == null) {
+            throw new ProxmoxApiException("Proxmox returned no migration task history", null);
+        }
+        return data;
+    }
+
+    /** Exact node storage inventory for one VM. */
+    public List<Map<String, Object>> vmStorageContents(String apiHost, String node, String storage, int vmid) {
+        URI uri = baseBuilder(apiHost).pathSegment("nodes", node, "storage", storage, "content")
+                .queryParam("vmid", vmid).build().encode().toUri();
+        List<Map<String, Object>> data = call(HttpMethod.GET, uri, null,
+                new TypeReference<Envelope<List<Map<String, Object>>>>() {});
+        if (data == null) {
+            throw new ProxmoxApiException("Proxmox returned no VM disk inventory", null);
+        }
+        return data;
     }
 
     /** Reads desired PVE firewall configuration; this is not a kernel enforcement acknowledgment. */
@@ -559,6 +593,14 @@ public class ProxmoxClient {
     }
 
     private <T> T call(RestClient client, HttpMethod method, URI uri, Map<String, String> form,
+            TypeReference<Envelope<T>> responseType) {
+        if (handoffFence != null) {
+            return handoffFence.dispatch(method, uri, () -> exchange(client, method, uri, form, responseType));
+        }
+        return exchange(client, method, uri, form, responseType);
+    }
+
+    private <T> T exchange(RestClient client, HttpMethod method, URI uri, Map<String, String> form,
             TypeReference<Envelope<T>> responseType) {
         String description = method + " " + uri.getPath();
         log.debug("proxmox {}", description);
