@@ -43,6 +43,7 @@ public class VmNetworkPathOperationStore {
         if (!managed(vmId)) {
             return false;
         }
+        requireNoNodeHandoff(vmId);
         long path = addPath(vmId, OwnerKind.HTTP_ROUTE, routeId, "PROXY", "TCP", targetPort);
         requireAdded(addOperation(vmId, OwnerKind.HTTP_ROUTE, routeId, Action.OPEN,
                 Phase.POLICY_ADD, path, null));
@@ -54,6 +55,7 @@ public class VmNetworkPathOperationStore {
         if (!managed(vmId) || oldPort == newPort) {
             return false;
         }
+        requireNoNodeHandoff(vmId);
         long oldPath = requirePath(OwnerKind.HTTP_ROUTE, routeId, "TCP", oldPort);
         long newPath = addPath(vmId, OwnerKind.HTTP_ROUTE, routeId, "PROXY", "TCP", newPort);
         requireAdded(addOperation(vmId, OwnerKind.HTTP_ROUTE, routeId, Action.REPLACE,
@@ -66,6 +68,7 @@ public class VmNetworkPathOperationStore {
         if (!managed(vmId)) {
             return false;
         }
+        requireNoNodeHandoff(vmId);
         Long oldPath = firstPath(OwnerKind.HTTP_ROUTE, routeId).orElse(null);
         if (oldPath == null) {
             return false;
@@ -91,6 +94,7 @@ public class VmNetworkPathOperationStore {
         if (!managed(vmId)) {
             return false;
         }
+        requireNoNodeHandoff(vmId);
         long path = addPath(vmId, OwnerKind.PORT_MAPPING, mappingId,
                 "RELAY", protocol, targetPort);
         requireAdded(addOperation(vmId, OwnerKind.PORT_MAPPING, mappingId, action,
@@ -110,6 +114,7 @@ public class VmNetworkPathOperationStore {
         if (!managed(vmId)) {
             return false;
         }
+        requireNoNodeHandoff(vmId);
         Operation live = lockLive(OwnerKind.PORT_MAPPING, mappingId).orElse(null);
         String delivery = jdbc.queryForObject(
                 "select delivery_state from port_mappings where id = ?",
@@ -375,6 +380,16 @@ public class VmNetworkPathOperationStore {
                 on conflict (owner_kind, owner_id) where phase <> 'DONE' do nothing
                 """, vmId, ownerKind.name(), ownerId, action.name(), phase.name(),
                 newPath, oldPath) == 1;
+    }
+
+    private void requireNoNodeHandoff(long vmId) {
+        Boolean available = jdbc.queryForObject("""
+                select pending_power_action is distinct from 'NODE_HANDOFF'
+                  from vms where id = ? for update
+                """, Boolean.class, vmId);
+        if (!Boolean.TRUE.equals(available)) {
+            throw VmNetworkPolicyStore.unavailable("VM 이동이 끝난 뒤 공개 경로를 다시 변경해 주세요.");
+        }
     }
 
     private static void requireAdded(boolean added) {

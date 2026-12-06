@@ -233,6 +233,7 @@ public interface VmRepository extends JpaRepository<Vm, Long>, JpaSpecificationE
             update vms v set pending_power_action = null, pending_power_action_at = null,
                 power_operation_id = null, updated_at = :now
              where v.pending_power_action is not null and v.pending_power_action_at < :cutoff
+               and v.pending_power_action <> 'NODE_HANDOFF'
                and not exists(select 1 from gpu_operations o where o.id = v.power_operation_id)
                and not exists(select 1 from vm_power_dispatches d where d.vm_id = v.id and d.terminal = false)
             """)
