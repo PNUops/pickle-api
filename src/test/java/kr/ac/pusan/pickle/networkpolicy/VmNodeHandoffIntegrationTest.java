@@ -155,7 +155,7 @@ class VmNodeHandoffIntegrationTest {
     }
 
     @Test
-    void reconcilesMissingDispatchAndFailedRollbackWithoutDroppingAmbiguousOwnership() {
+    void reconcilesNativeOutcomesWithoutDroppingAmbiguousOwnership() {
         VmNodeHandoffStore store = new VmNodeHandoffStore(dataSource);
         var source = store.node(addNode("ACTIVE"));
         var target = store.node(addNode("MAINTENANCE"));
@@ -174,10 +174,11 @@ class VmNodeHandoffIntegrationTest {
                         null, null, null, "pickle", null, null, null)));
         when(proxmox.currentVmStatus(anyString(), anyString(), anyInt())).thenReturn(Map.of("status", "running"));
         String volume = source.storage() + ":vm-" + guest.vmid() + "-disk-0";
-        when(proxmox.currentVmConfig(anyString(), anyString(), anyInt())).thenReturn(Map.of(
+        var drive = new AtomicReference<>(volume + ",size=10G");
+        when(proxmox.currentVmConfig(anyString(), anyString(), anyInt())).thenAnswer(invocation -> Map.of(
                 "name", guest.hostname(), "tags", "pickle", "protection", true,
                 "net0", "virtio=02:00:00:00:00:01,bridge=" + source.bridge() + ",firewall=1,mtu=1370",
-                "ipconfig0", "ip=" + guest.ip() + "/24,gw=192.0.2.1", "scsi0", volume + ",size=10G"));
+                "ipconfig0", "ip=" + guest.ip() + "/24,gw=192.0.2.1", "scsi0", drive.get()));
         when(proxmox.agentFileRead(anyString(), anyString(), anyInt(), anyString())).thenReturn("ssh-ed25519 AAAA");
         when(proxmox.vmMigrationTaskHistory(anyString(), anyString(), anyInt(), anyLong()))
                 .thenReturn(List.of(Map.of("upid", "unrecorded-native-task")), List.of());
@@ -231,6 +232,43 @@ class VmNodeHandoffIntegrationTest {
         command.resolveLateRollbackFailure(op);
         assertThat(store.operation(op).phase()).isEqualTo(Phase.ROLLED_BACK);
         assertThat(store.guest(publicId).nodeId()).isEqualTo(source.id());
+
+        UUID completed = UUID.randomUUID();
+        command.prepare(completed, publicId, target.publicId());
+        command.begin(completed);
+        String copied = task(source.name(), guest.vmid(), 4);
+        when(proxmox.taskStatus(source.apiHost(), source.name(), copied)).thenReturn(new TaskStatus("stopped", "OK", copied));
+        command.record(completed, copied);
+        nativeOwner.set(target.name());
+        drive.set(volume + ",format=raw,size=10G");
+        assertThatThrownBy(() -> command.finish(completed)).isInstanceOf(IllegalStateException.class);
+        when(proxmox.isLocalLvmThinStorage(target.apiHost(), target.name(), target.storage())).thenReturn(true);
+        when(proxmox.vmStorageContents(target.apiHost(), target.name(), target.storage(), guest.vmid()))
+                .thenReturn(List.of(Map.of("volid", volume, "size", 10L << 30, "vmid", guest.vmid(), "format", "qcow2")));
+        assertThatThrownBy(() -> command.finish(completed)).isInstanceOf(IllegalStateException.class);
+        when(proxmox.vmStorageContents(target.apiHost(), target.name(), target.storage(), guest.vmid()))
+                .thenReturn(List.of(Map.of("volid", volume, "size", 10L << 30, "vmid", guest.vmid(), "format", "raw")));
+        drive.set(volume + ",discard=on,format=raw,size=10G");
+        assertThatThrownBy(() -> command.finish(completed)).isInstanceOf(IllegalStateException.class);
+        assertThat(store.operation(completed).phase()).isEqualTo(Phase.MIGRATING);
+        assertThat(store.guest(publicId).owner()).isEqualTo(completed);
+        drive.set(volume + ",format=raw,size=10G");
+        command.finish(completed);
+        assertThat(store.guest(publicId).nodeId()).isEqualTo(target.id());
+        assertThat(store.operation(completed).phase()).isEqualTo(Phase.COMPLETED);
+
+        jdbc.update("update nodes set status = 'MAINTENANCE' where id = ?", source.id());
+        UUID returned = UUID.randomUUID();
+        command.prepare(returned, publicId, source.publicId());
+        command.begin(returned);
+        String reverse = task(target.name(), guest.vmid(), 5);
+        when(proxmox.taskStatus(target.apiHost(), target.name(), reverse)).thenReturn(new TaskStatus("stopped", "OK", reverse));
+        command.record(returned, reverse);
+        nativeOwner.set(source.name());
+        drive.set(volume + ",size=10G");
+        command.finish(returned);
+        assertThat(store.guest(publicId).nodeId()).isEqualTo(source.id());
+        assertThat(store.operation(returned).phase()).isEqualTo(Phase.COMPLETED);
         store.requireIdle();
     }
 

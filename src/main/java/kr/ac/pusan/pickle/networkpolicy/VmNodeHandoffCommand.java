@@ -6,6 +6,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -61,10 +62,10 @@ public class VmNodeHandoffCommand {
                     && source.storage().equals(destination.storage()),
                     "대상 노드의 VM 네트워크, 스토리지 또는 유지보수 상태가 달라요.");
             store.requireNoWork(vmId);
-            String identity = providerIdentity(guest, source, destination);
+            String identity = providerIdentity(guest, source, destination).canonical();
             verifyPolicy(guest, source);
             store.prepare(operationId, guest, source, destination, identity,
-                    () -> need(identity.equals(providerIdentity(guest, source, destination)),
+                    () -> need(identity.equals(providerIdentity(guest, source, destination).canonical()),
                             "이동 준비 중 VM 신원이나 Proxmox 실행 상태가 변경됐어요."));
         });
     }
@@ -246,11 +247,15 @@ public class VmNodeHandoffCommand {
     }
 
     private void verifyIdentity(Operation operation, Guest guest, Node owner, Node peer) {
-        need(operation.identity().equals(providerIdentity(guest, owner, peer)),
+        var identity = providerIdentity(guest, owner, peer);
+        // An existing claim may have recorded the same representation before canonicalization.
+        need(operation.identity().equals(identity.canonical()) || operation.identity().equals(identity.exact()),
                 "이전 뒤 VM의 네트워크 또는 SSH 신원이 달라졌어요.");
     }
 
-    private String providerIdentity(Guest guest, Node owner, Node peer) {
+    private record ProviderIdentity(String canonical, String exact) { }
+
+    private ProviderIdentity providerIdentity(Guest guest, Node owner, Node peer) {
         for (Node node : new Node[]{owner, peer}) {
             var resources = proxmox.clusterResources(node.apiHost(), "vm").stream()
                     .filter(row -> "qemu".equals(row.type()) && Integer.valueOf(guest.vmid()).equals(row.vmid()))
@@ -283,9 +288,28 @@ public class VmNodeHandoffCommand {
                 && Integer.toString(owner.mtu()).equals(nic.get("mtu")) && !"1".equals(nic.get("link_down")),
                 "VM 네트워크 신원이 현재 할당과 달라요.");
         String hostKeys = verifyHostKeys(guest, owner);
-        return hash(guest.publicId() + "\n" + guest.vmid() + "\n" + guest.hostname() + "\n"
-                + guest.allocationId() + "\n" + nic + "\n" + ip + "\n" + hostKeys + "\n"
-                + diskLayout(config, guest.vmid(), owner.storage()));
+        String prefix = guest.publicId() + "\n" + guest.vmid() + "\n" + guest.hostname() + "\n"
+                + guest.allocationId() + "\n" + nic + "\n" + ip + "\n" + hostKeys + "\n";
+        var disks = diskLayout(config, guest.vmid(), owner.storage());
+        String exact = hash(prefix + disks);
+        if (disks.values().stream().noneMatch(disk -> "raw".equals(disk.options().get("format")))
+                || !proxmox.isLocalLvmThinStorage(owner.apiHost(), owner.name(), owner.storage())) {
+            return new ProviderIdentity(exact, exact);
+        }
+        var inventory = proxmox.vmStorageContents(owner.apiHost(), owner.name(), owner.storage(), guest.vmid());
+        requireMatchingDiskInventory(disks, inventory, guest.vmid());
+        var canonical = new TreeMap<>(disks);
+        for (var entry : canonical.entrySet()) {
+            var disk = entry.getValue();
+            if ("raw".equals(disk.options().get("format"))) {
+                need(inventory.stream().anyMatch(row -> matchesDisk(disk, row, guest.vmid())
+                        && "raw".equals(row.get("format"))), "LVM-thin 볼륨의 raw 포맷을 확인할 수 없어요.");
+                var options = new TreeMap<>(disk.options());
+                options.remove("format");
+                entry.setValue(new Disk(disk.volume(), disk.bytes(), options));
+            }
+        }
+        return new ProviderIdentity(hash(prefix + canonical), exact);
     }
 
     private record Disk(String volume, long bytes, Map<String, String> options) { }
@@ -323,11 +347,18 @@ public class VmNodeHandoffCommand {
         var expected = diskLayout(proxmox.currentVmConfig(owner.apiHost(), owner.name(), guest.vmid()),
                 guest.vmid(), owner.storage());
         var inventory = proxmox.vmStorageContents(owner.apiHost(), owner.name(), owner.storage(), guest.vmid());
+        requireMatchingDiskInventory(expected, inventory, guest.vmid());
+    }
+
+    private static void requireMatchingDiskInventory(Map<String, Disk> expected, List<Map<String, Object>> inventory, int vmid) {
         need(inventory.size() == expected.size() && expected.values().stream().allMatch(disk ->
-                inventory.stream().filter(row -> disk.volume().equals(row.get("volid"))
-                        && row.get("size") instanceof Number size && size.longValue() == disk.bytes()
-                        && Integer.toString(guest.vmid()).equals(String.valueOf(row.get("vmid")))).count() == 1),
+                inventory.stream().filter(row -> matchesDisk(disk, row, vmid)).count() == 1),
                 "현재 VM 소유 노드의 스토리지 목록이 검증한 디스크와 달라요.");
+    }
+
+    private static boolean matchesDisk(Disk disk, Map<String, Object> row, int vmid) {
+        return disk.volume().equals(row.get("volid")) && row.get("size") instanceof Number size
+                && size.longValue() == disk.bytes() && Integer.toString(vmid).equals(String.valueOf(row.get("vmid")));
     }
 
     static boolean conflictsWithMigration(Map<String, Object> task, int vmid) {
