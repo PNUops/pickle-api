@@ -390,6 +390,56 @@ barrier가 실제 enabled이고 지원 NIC 전체와 immutable base가 맞을 �
 `APPLIED`와 `FAILED_CLOSED`는 설정 readback이며 실제 packet enforcement 검증은 아니에요.
 실행 중인 VM을 자동 중단하지 않아요.
 
+### 실행 중인 VM의 배치 정보 인계
+
+`VmNodeHandoffMain`은 Proxmox에서 같은 VMID로 라이브 이전한 VM의 배치 노드를 갱신해요.
+API는 해당 VM의 기존 작업이 끝났는지 확인한 뒤 인계 소유권을 기록해요. 소유권이 유지되는 동안
+전원·삭제 작업과 Proxmox 변경 요청, VM의 공개 경로 변경을 보류해요. 기존 게스트 IP와
+해당 IP를 쓰는 서비스 경로 설정은 보존해요.
+
+명령과 API는 동일한 릴리스와 데이터베이스 스키마를 사용해요. API를 배포하거나 되돌리기 전에
+새 인계를 중지하고 `check-idle`로 열린 소유권이 없음을 확인해요. 기존 API 릴리스의 일괄 작업
+정리는 열린 인계 소유권을 만나면 해당 정리 트랜잭션을 중단해요. Proxmox 네이티브 이전은 별도의 운영자 권한으로
+실행해요. 대상 노드는 `MAINTENANCE`로 두고 부팅 호환성, CPU 정책과 실제 저장소 여유를 확인해요.
+양쪽 노드는 같은 이름의 VM 스토리지를 사용해요. CLI는 VM 전용 볼륨과 해당 VM의 cloud-init
+볼륨을 확인해요.
+DB에서 이름과 PostgreSQL system identifier를 확인하고, 명령 계정에 `pg_control_system()`
+조회 권한을 부여해요. 운영 API와 같은 `PICKLE_DB_*`, `PICKLE_PROXMOX_*`,
+`PICKLE_VM_FIREWALL_*` 환경 변수를 사용해요. 명령은 HTTP listener, JobRunr, Flyway를 기동하지 않아요.
+
+```bash
+java -Dloader.main=kr.ac.pusan.pickle.networkpolicy.VmNodeHandoffMain \
+  -cp "$API_JAR" org.springframework.boot.loader.launch.PropertiesLauncher \
+  "$DB_NAME" "$DB_SYSTEM_ID" prepare "$OP_UUID" "$VM_UUID" "$TARGET_NODE_UUID"
+```
+
+1. `prepare`로 VM 한 대의 소유권을 확보해요. 작업을 취소할 경우 네이티브 이전 전에
+   `cancel`을 실행해요.
+2. `begin`을 실행한 뒤 해당 VMID의 라이브 이전을 Proxmox에 한 번만 요청해요.
+   반환된 원본 `qmigrate` UPID를 `record "$OP_UUID" "$UPID"`로 기록해요.
+3. Proxmox 작업 완료 뒤 대상 VM의 boot ID와 실제 할당 IP, TCP·SSH 및 사용 중인 HTTPS
+   경로를 확인하고 `finish`를 실행해요. 대상 방화벽 정책 확인과 배치 노드, 정책 세대가 함께
+   반영돼요.
+4. 실패한 이전에서 원본이 정상 실행 중이면 `cancel-failed`로 복귀를 확인해요. 대상에서
+   원본으로 되돌릴 때는 호환성을 확인한 뒤 `begin-rollback`, 역방향 네이티브 이전,
+   `record-rollback "$OP_UUID" "$UPID"`, `finish-rollback` 순서로 실행해요.
+
+이후 명령에도 같은 DB 이름과 system identifier를 앞에 전달해요. 요청 접수나 결과가
+불확실할 때는 `status`, 원본 작업 및 두 노드의 실제 VM 위치를 읽고 소유권을 유지해요.
+네이티브 작업과 소유권을 확인하기 전에 같은 이전을 다시 요청하지 않아요.
+네이티브 호출 프로세스가 종료됐거나 실행되지 않았음을 운영자가 직접 확인했고 UPID가 없으면
+`resolve-no-dispatch "$OP_UUID" DISPATCH_CALLER_CLOSED`를 실행해요. 명령은 두 노드의 현재 소유권과
+실행 작업, 호출 시작 이후 네이티브 기록을 대조해요. 기록이 하나라도 있으면 UPID를 직접 확인해요.
+기록된 역방향 작업이 실패했고 대상에서 여전히 실행 중이면 `resolve-failed-rollback`으로 상태를
+다시 확인한 뒤 필요할 때 역방향 작업을 새로 시작해요.
+Proxmox가 실패를 기록했지만 VM의 소유권이 이미 넘어갔다면 네이티브 작업 로그와 볼륨 데이터의
+무결성을 운영자가 확인해요. 그 뒤 `resolve-late-forward` 또는 `resolve-late-rollback`에
+`NATIVE_STORAGE_VERIFIED`를 전달해요. 명령은 현재 소유 노드의 실제 볼륨 목록과 크기, VM 신원,
+방화벽 증거를 대조한 뒤에만 인계를 확정해요.
+대상 소유권까지 넘어간 실패를 원래 노드로 되돌리려면 같은 증거를 확인한 뒤
+`begin-late-rollback`에 `NATIVE_STORAGE_VERIFIED`를 전달해요.
+`finish` 이후에 되돌릴 때는 원래 노드를 대상으로 새 작업 UUID를 사용해요.
+
 ### 복구된 VM의 정책 단독 적용
 
 `RecoveryPolicyMain`은 이미 위치를 옮긴 VM 한 대의 정책을 적용해요. HTTP listener와
