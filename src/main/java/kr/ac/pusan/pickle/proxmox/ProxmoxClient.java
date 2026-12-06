@@ -280,6 +280,13 @@ public class ProxmoxClient {
         return data;
     }
 
+    /** An active, non-shared LVM-thin store exposes raw block volumes only. */
+    public boolean isLocalLvmThinStorage(String apiHost, String node, String storage) {
+        var status = call(HttpMethod.GET, uri(apiHost, "nodes", node, "storage", storage, "status"), null, CONFIG_RESPONSE);
+        return status != null && "lvmthin".equals(status.get("type")) && truthyFlag(status.get("active"))
+                && truthyFlag(status.get("enabled")) && String.valueOf(status.get("shared")).matches("0|false");
+    }
+
     /** Reads desired PVE firewall configuration; this is not a kernel enforcement acknowledgment. */
     public Map<String, Object> vmFirewallOptions(String apiHost, String node, int vmid) {
         return call(HttpMethod.GET,
