@@ -1,4 +1,4 @@
-# Authorization matrix for API v0.122.0: 324 operations, seven account roles.
+# Authorization matrix for API v0.123.0: 325 operations, seven account roles.
 # PermissionMatrixTest verifies the operation set, coarse controller role admission,
 # and the unauthenticated boundary. It does not treat a display role as institution authority.
 #
@@ -244,6 +244,7 @@ operations:
   - { id: getAdminWorkspace, method: GET, path: "/admin/workspaces/{workspaceId}", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: listAdminWorkspaceInvitations, method: GET, path: "/admin/workspaces/{workspaceId}/invitations", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: listAuditLogs, method: GET, path: "/admin/audit", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
+  - { id: listAuditLogsByCursor, method: GET, path: "/admin/audit/cursor", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: getAdminSummary, method: GET, path: "/admin/summary", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: getSystemSummary, method: GET, path: "/admin/system-summary", roles: { USER: deny, ORG_VIEWER: deny, ORG_MANAGER: deny, ORG_ADMIN: deny, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: getAdminCapacityTrend, method: GET, path: "/admin/capacity-trend", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
