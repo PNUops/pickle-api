@@ -171,7 +171,7 @@ class VmNodeHandoffIntegrationTest {
         AtomicReference<String> nativeOwner = new AtomicReference<>(source.name());
         when(proxmox.clusterResources(anyString(), anyString())).thenAnswer(invocation -> List.of(
                 new ClusterResource(guest.vmid(), guest.hostname(), "running", "qemu", nativeOwner.get(),
-                        null, null, null, "pickle", null, null, null)));
+                        null, null, null, "pickle", null, null, null, null, null)));
         when(proxmox.currentVmStatus(anyString(), anyString(), anyInt())).thenReturn(Map.of("status", "running"));
         String volume = source.storage() + ":vm-" + guest.vmid() + "-disk-0";
         var drive = new AtomicReference<>(volume + ",size=10G");
@@ -295,12 +295,18 @@ class VmNodeHandoffIntegrationTest {
     @Test
     void priorFlywayResourcesValidateWithAdditiveHandoffSchema(@TempDir Path migrations) throws Exception {
         try (var originals = Files.list(Path.of("src/main/resources/db/migration"))) {
-            for (Path file : originals.filter(p -> !p.getFileName().toString().startsWith("V148__")).toList()) {
+            // The resources of a build from before V148: every migration below it.
+            for (Path file : originals.filter(p -> migrationVersion(p) < 148).toList()) {
                 Files.copy(file, migrations.resolve(file.getFileName()));
             }
         }
         org.flywaydb.core.Flyway.configure().dataSource(dataSource)
                 .locations("filesystem:" + migrations).load().validate();
+    }
+
+    private static int migrationVersion(Path file) {
+        String name = file.getFileName().toString();
+        return Integer.parseInt(name.substring(1, name.indexOf("__")));
     }
 
     private long addNode(String status) {

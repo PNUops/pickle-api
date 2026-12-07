@@ -68,6 +68,10 @@ public class AdminLiveUsageService {
     static final int CONSUMER_MINUTES = 15;
     static final int TOP_LIMIT = 10;
     static final double BUSY_CPU_PERCENT = 80;
+    static final double IDLE_CPU_PERCENT = 2;
+    static final double IDLE_MIN_HOURS = 24;
+    /** Six five-minute samples: at least half an hour before the hour average decides. */
+    static final int BUSY_MIN_SAMPLES = 6;
     static final long GATEWAY_FRESH_SECONDS = 30;
     static final Duration RESOURCE_CACHE = Duration.ofSeconds(10);
     static final int REQUEST_LIMIT = 30;
@@ -333,9 +337,11 @@ public class AdminLiveUsageService {
                 byHost.computeIfAbsent(vm.apiHost(), host -> resources(host, now));
             }
         }
+        Map<Long, UsageStats> stats = usageStats(running, now);
         List<LiveVm> live = new ArrayList<>();
         int measured = 0;
         int busy = 0;
+        int idle = 0;
         long vcpu = 0;
         long memoryMb = 0;
         for (VmRow vm : running) {
@@ -353,19 +359,48 @@ public class AdminLiveUsageService {
                 memory = resource.mem() == null || resource.maxmem() == null || resource.maxmem() <= 0 ? null
                         : round(resource.mem() * 100.0 / resource.maxmem());
                 uptime = resource.uptime();
-                if (cpu != null && cpu >= BUSY_CPU_PERCENT) {
-                    busy++;
-                }
             }
+            UsageStats usage = stats.getOrDefault(vm.id(), UsageStats.NONE);
+            boolean isBusy = usage.samples1h() >= BUSY_MIN_SAMPLES
+                    ? usage.cpuAvg1h() != null && usage.cpuAvg1h() >= BUSY_CPU_PERCENT
+                    : cpu != null && cpu >= BUSY_CPU_PERCENT;
+            boolean isIdle = !isBusy && usage.cpuAvg7d() != null && usage.observedHours7d() >= IDLE_MIN_HOURS
+                    && usage.cpuAvg7d() < IDLE_CPU_PERCENT;
+            busy += isBusy ? 1 : 0;
+            idle += isIdle ? 1 : 0;
             live.add(new LiveVm(vm.publicId(), vm.name(), vm.ownerName(), vm.workspaceName(), vm.vcpu(),
-                    vm.memoryMb(), cpu, memory, uptime));
+                    vm.memoryMb(), cpu, memory, uptime, usage.cpuAvg1h(), usage.cpuAvg7d(),
+                    usage.observedHours7d(), isBusy, isIdle));
         }
         live.sort(Comparator.comparing((LiveVm vm) -> vm.cpuPercent() == null)
                 .thenComparing(Comparator.comparing((LiveVm vm) -> vm.cpuPercent() == null ? 0 : vm.cpuPercent())
                         .reversed())
                 .thenComparing(LiveVm::name));
-        return new LiveVms(rows.size(), running.size(), vcpu, memoryMb, measured, busy,
-                measured == running.size(), List.copyOf(live.subList(0, Math.min(TOP_LIMIT, live.size()))));
+        return new LiveVms(rows.size(), running.size(), vcpu, memoryMb, measured, busy, idle,
+                measured == running.size(), List.copyOf(live));
+    }
+
+    /** Hour and week averages from the stored five-minute samples, keyed by internal VM id. */
+    private Map<Long, UsageStats> usageStats(List<VmRow> running, Instant now) {
+        if (running.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, UsageStats> stats = new HashMap<>();
+        jdbc.query("""
+                select vm_id,
+                       avg(cpu_percent) filter (where sampled_at > ?) as cpu_1h,
+                       count(*) filter (where sampled_at > ?) as samples_1h,
+                       avg(cpu_percent) as cpu_7d,
+                       count(*) as samples_7d
+                  from vm_usage_samples
+                 where vm_id = any(?::bigint[]) and sampled_at > ?
+                 group by vm_id
+                """, rs -> {
+            stats.put(rs.getLong("vm_id"), new UsageStats(roundOrNull(rs, "cpu_1h"), rs.getInt("samples_1h"),
+                    roundOrNull(rs, "cpu_7d"), rs.getInt("samples_7d") * 5 / 60.0));
+        }, Timestamp.from(now.minus(Duration.ofHours(1))), Timestamp.from(now.minus(Duration.ofHours(1))),
+                longArray(running.stream().map(VmRow::id).toList()), Timestamp.from(now.minus(Duration.ofDays(7))));
+        return stats;
     }
 
     private List<VmRow> vmRows(AuthenticatedUser actor, OrgScope orgs) {
@@ -391,14 +426,14 @@ public class AdminLiveUsageService {
                        and g.role = 'OWNER'::resource_role and g.user_id is not null
                      group by g.resource_id
                 )
-                select v.public_id, v.name, v.status::text as status, v.vcpu, v.memory_mb, v.proxmox_vmid,
+                select v.id, v.public_id, v.name, v.status::text as status, v.vcpu, v.memory_mb, v.proxmox_vmid,
                        n.name as node_name, n.api_host, w.name as workspace_name, u.name as owner_name
                   from vms v
                   join workspaces w on w.id = v.workspace_id
                   left join nodes n on n.id = v.node_id
                   left join vm_owner vo on vo.vm_id = v.id
                   left join users u on u.id = vo.user_id
-                """ + where + " order by v.id", (rs, rowNum) -> new VmRow(rs.getObject("public_id", UUID.class),
+                """ + where + " order by v.id", (rs, rowNum) -> new VmRow(rs.getLong("id"), rs.getObject("public_id", UUID.class),
                         rs.getString("name"), "RUNNING".equals(rs.getString("status")), rs.getInt("vcpu"),
                         rs.getInt("memory_mb"), nullableInt(rs, "proxmox_vmid"), rs.getString("node_name"),
                         rs.getString("api_host"), rs.getString("workspace_name"), rs.getString("owner_name")),
@@ -458,6 +493,11 @@ public class AdminLiveUsageService {
         return Math.round(value * 10) / 10.0;
     }
 
+    private static @Nullable Double roundOrNull(ResultSet rs, String column) throws SQLException {
+        double value = rs.getDouble(column);
+        return rs.wasNull() ? null : round(value);
+    }
+
     private static @Nullable Long nullableLong(ResultSet rs, String column) throws SQLException {
         long value = rs.getLong(column);
         return rs.wasNull() ? null : value;
@@ -468,9 +508,14 @@ public class AdminLiveUsageService {
         return rs.wasNull() ? null : value;
     }
 
-    private record VmRow(UUID publicId, String name, boolean running, int vcpu, int memoryMb,
+    private record VmRow(long id, UUID publicId, String name, boolean running, int vcpu, int memoryMb,
             @Nullable Integer proxmoxVmid, @Nullable String nodeName, @Nullable String apiHost,
             String workspaceName, @Nullable String ownerName) {
+    }
+
+    private record UsageStats(@Nullable Double cpuAvg1h, int samples1h, @Nullable Double cpuAvg7d,
+            double observedHours7d) {
+        static final UsageStats NONE = new UsageStats(null, 0, null, 0);
     }
 
     private record CachedResources(Instant readAt, @Nullable Map<String, ClusterResource> resources) {
