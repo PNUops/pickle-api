@@ -1,5 +1,6 @@
 package kr.ac.pusan.pickle.admin;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.startsWith;
@@ -13,6 +14,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +34,7 @@ import kr.ac.pusan.pickle.user.User;
 import kr.ac.pusan.pickle.user.UserRepository;
 import kr.ac.pusan.pickle.user.UserRole;
 import kr.ac.pusan.pickle.user.UserStatus;
+import kr.ac.pusan.pickle.vm.usage.VmUsageHistoryJob;
 import kr.ac.pusan.pickle.workspace.Workspace;
 import kr.ac.pusan.pickle.workspace.WorkspaceKind;
 import kr.ac.pusan.pickle.workspace.WorkspaceRepository;
@@ -59,6 +63,7 @@ class AdminLiveUsageTest {
     @Autowired private WorkspaceRepository workspaces;
     @Autowired private JwtService jwt;
     @Autowired private AdminLiveUsageService service;
+    @Autowired private VmUsageHistoryJob usageJob;
 
     @MockitoBean
     private ProxmoxClient proxmoxClient;
@@ -75,6 +80,7 @@ class AdminLiveUsageTest {
     private int unseenVmid;
     private UUID busyVm;
     private UUID foreignVm;
+    private UUID unseenVm;
     private List<Map<String, Object>> savedGateway;
 
     @BeforeEach
@@ -103,7 +109,7 @@ class AdminLiveUsageTest {
         busyVmid = 900000 + ThreadLocalRandom.current().nextInt(90000);
         unseenVmid = busyVmid + 1;
         busyVm = vm(orgA, course, heavy, "busy-" + tag, "RUNNING", busyVmid);
-        vm(orgA, course, light, "unseen-" + tag, "RUNNING", unseenVmid);
+        unseenVm = vm(orgA, course, light, "unseen-" + tag, "RUNNING", unseenVmid);
         vm(orgA, course, light, "stopped-" + tag, "STOPPED", null);
         foreignVm = vm(orgB, otherCourse, heavy, "foreign-" + tag, "RUNNING", unseenVmid + 1);
     }
@@ -148,7 +154,7 @@ class AdminLiveUsageTest {
     void runningVmsCarryLiveUsageAndMissingGuestsMarkTheAnswerIncomplete() throws Exception {
         when(proxmoxClient.clusterVmResourcesForLiveView(anyString())).thenReturn(List.of(
                 new ClusterResource(busyVmid, "busy", "running", "qemu", nodeName, 4L * 1024 * 1024 * 1024, 2,
-                        32L, null, 0.9, 2L * 1024 * 1024 * 1024, 3600L)));
+                        32L, null, 0.9, 2L * 1024 * 1024 * 1024, 3600L, null, null)));
         live(token(admin), "")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.vms.total").value(3))
@@ -235,6 +241,71 @@ class AdminLiveUsageTest {
         detail(token(admin), "/requests?workspaceId=" + course.getPublicId())
                 .andExpect(jsonPath("$.requests.length()").value(0));
         detail(token(heavy), "/requests?workspaceId=" + course.getPublicId()).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void samplesKeepRunningGuestsAndTheDailyRollupSumsCpuAndNetwork() throws Exception {
+        when(proxmoxClient.clusterVmResourcesForLiveView(anyString())).thenReturn(List.of(
+                new ClusterResource(busyVmid, "busy", "running", "qemu", nodeName, 4L * 1024 * 1024 * 1024, 2,
+                        32L, null, 0.9, 2L * 1024 * 1024 * 1024, 3600L, 1000L, 500L)));
+        usageJob.sample();
+        long busyId = internalVmId(busyVm);
+        Map<String, Object> stored = jdbc.queryForMap(
+                "select cpu_percent, memory_percent, netin_total from vm_usage_samples where vm_id = ?", busyId);
+        assertThat(((Number) stored.get("cpu_percent")).doubleValue()).isEqualTo(90.0);
+        assertThat(((Number) stored.get("memory_percent")).doubleValue()).isEqualTo(50.0);
+        assertThat(((Number) stored.get("netin_total")).longValue()).isEqualTo(1000L);
+
+        long unseenId = internalVmId(unseenVm);
+        LocalDate today = now.atZone(ZoneId.of("Asia/Seoul")).toLocalDate();
+        Instant dayStart = today.atStartOfDay(ZoneId.of("Asia/Seoul")).toInstant();
+        sample(unseenId, dayStart.plus(1, ChronoUnit.HOURS), 10, 100);
+        sample(unseenId, dayStart.plus(2, ChronoUnit.HOURS), 20, 300);
+        // The guest restarted: its counter starts again from zero.
+        sample(unseenId, dayStart.plus(3, ChronoUnit.HOURS), 30, 50);
+        usageJob.rollup(today, today);
+        Map<String, Object> daily = jdbc.queryForMap(
+                "select samples, cpu_avg, cpu_max, netin_bytes from vm_usage_daily where vm_id = ? and day = ?",
+                unseenId, java.sql.Date.valueOf(today));
+        assertThat(((Number) daily.get("samples")).intValue()).isEqualTo(3);
+        assertThat(((Number) daily.get("cpu_avg")).doubleValue()).isEqualTo(20.0);
+        assertThat(((Number) daily.get("cpu_max")).doubleValue()).isEqualTo(30.0);
+        assertThat(((Number) daily.get("netin_bytes")).longValue()).isEqualTo(250L);
+    }
+
+    @Test
+    void busyAndIdleComeFromStoredSamplesRatherThanOneReading() throws Exception {
+        when(proxmoxClient.clusterVmResourcesForLiveView(anyString())).thenReturn(List.of(
+                new ClusterResource(busyVmid, "busy", "running", "qemu", nodeName, 4L * 1024 * 1024 * 1024, 2,
+                        32L, null, 0.9, 2L * 1024 * 1024 * 1024, 3600L, null, null)));
+        long busyId = internalVmId(busyVm);
+        long unseenId = internalVmId(unseenVm);
+        for (int i = 1; i <= 12; i++) {
+            sample(busyId, now.minus(i * 5L, ChronoUnit.MINUTES), 10, 0);
+        }
+        for (int i = 1; i <= 300; i++) {
+            sample(unseenId, now.minus(i * 5L, ChronoUnit.MINUTES), 1, 0);
+        }
+        live(token(admin), "")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vms.busy").value(0))
+                .andExpect(jsonPath("$.vms.idle").value(1))
+                .andExpect(jsonPath("$.vms.top[?(@.name =~ /busy-.*/)].cpuAvg1h").value(hasItem(10.0)))
+                .andExpect(jsonPath("$.vms.top[?(@.name =~ /busy-.*/)].busy").value(hasItem(false)))
+                .andExpect(jsonPath("$.vms.top[?(@.name =~ /unseen-.*/)].idle").value(hasItem(true)))
+                .andExpect(jsonPath("$.vms.top[?(@.name =~ /unseen-.*/)].cpuAvg7d").value(hasItem(1.0)))
+                .andExpect(jsonPath("$.vms.top[?(@.name =~ /unseen-.*/)].observedHours7d").value(hasItem(25.0)));
+    }
+
+    private void sample(long vmId, Instant at, double cpu, long netin) {
+        jdbc.update("""
+                insert into vm_usage_samples(vm_id, sampled_at, cpu_percent, memory_percent, netin_total, netout_total)
+                values (?, ?, ?, 40, ?, 0)
+                """, vmId, Timestamp.from(at), cpu, netin);
+    }
+
+    private long internalVmId(UUID publicId) {
+        return jdbc.queryForObject("select id from vms where public_id = ?", Long.class, publicId);
     }
 
     private ResultActions detail(String token, String path) throws Exception {

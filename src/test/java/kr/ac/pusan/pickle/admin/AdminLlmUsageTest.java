@@ -2,9 +2,12 @@ package kr.ac.pusan.pickle.admin;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -17,6 +20,11 @@ import kr.ac.pusan.pickle.llm.LlmUsageRollupService;
 import kr.ac.pusan.pickle.orgs.Org;
 import kr.ac.pusan.pickle.orgs.OrgRepository;
 import kr.ac.pusan.pickle.security.JwtService;
+import kr.ac.pusan.pickle.security.institution.InstitutionAssignment;
+import kr.ac.pusan.pickle.security.institution.InstitutionAssignmentCodec;
+import kr.ac.pusan.pickle.security.institution.InstitutionWork;
+import kr.ac.pusan.pickle.security.institution.InstitutionWorkGroup;
+import kr.ac.pusan.pickle.security.institution.InstitutionWorkspaceScope;
 import kr.ac.pusan.pickle.support.EmbeddedPostgresConfig;
 import kr.ac.pusan.pickle.support.SeedFixtures;
 import kr.ac.pusan.pickle.user.User;
@@ -577,6 +585,227 @@ class AdminLlmUsageTest {
                 insert into llm_usage_daily(day,key_id,public_model_name,requests,input_tokens,output_tokens)
                 values(?,?,?,?,?,?)
                 """, day, keyId, model, requests, inputTokens, outputTokens);
+    }
+
+    @Test
+    void exportAdmitsTheSixAdminRolesAndRejectsAUserBeforeAnyCsv() throws Exception {
+        LocalDate today = LocalDate.now(ClockConfig.KST);
+        String period = "from=" + today.minusDays(6) + "&to=" + today;
+        for (String adminToken : adminTokens) {
+            export(adminToken, period + "&orgId=" + orgA.getPublicId())
+                    .andExpect(status().isOk())
+                    .andExpect(content().contentTypeCompatibleWith("text/csv"))
+                    .andExpect(header().string("Content-Disposition",
+                            "attachment; filename=\"llm-usage-" + today.minusDays(6) + "-"
+                                    + today + ".csv\""))
+                    .andExpect(header().string("Cache-Control", "no-store"));
+        }
+        export(userToken, period)
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"));
+    }
+
+    @Test
+    void exportRejectsMissingReversedFutureAndOverlongPeriods() throws Exception {
+        LocalDate today = LocalDate.now(ClockConfig.KST);
+        export(orgViewerToken, "")
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.errors.length()").value(2))
+                .andExpect(jsonPath("$.errors[0].field").value("from"))
+                .andExpect(jsonPath("$.errors[1].field").value("to"));
+        export(orgViewerToken, "from=" + today + "&to=" + today.minusDays(1))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.errors[0].field").value("from"));
+        export(orgViewerToken, "from=" + today + "&to=" + today.plusDays(1))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.errors[0].field").value("to"));
+        export(orgViewerToken, "from=" + today.minusDays(366) + "&to=" + today)
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.errors[0].field").value("to"));
+        export(orgViewerToken, "from=" + today.minusDays(365) + "&to=" + today)
+                .andExpect(status().isOk());
+        export(orgViewerToken, "from=" + today + "&to=" + today + "&model=" + "m".repeat(201))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.errors[0].field").value("model"));
+        export(orgViewerToken, "from=not-a-date&to=" + today)
+                .andExpect(status().isUnprocessableContent());
+    }
+
+    @Test
+    void exportRowsAreDayOrgModelTotalsInsideTheActorsScope() throws Exception {
+        Key a1 = key(orgA, workspaceA1, "내보내기 A1", null, "0", false, null,
+                null, null, false);
+        Key a2 = key(orgA, workspaceA2, "내보내기 A2", null, "0", false, null,
+                null, null, false);
+        Key b = key(orgB, workspaceB, "내보내기 B", null, "0", false, null,
+                null, null, false);
+        LocalDate today = LocalDate.now(ClockConfig.KST);
+        LocalDate yesterday = today.minusDays(1);
+        event(a1.id(), tokenModel, "TOKEN", null, 10, 20, false, atKst(today, 12));
+        event(a2.id(), tokenModel, "TOKEN", null, 1, 2, false, atKst(today, 13));
+        event(a1.id(), "vendor/model", "CREDIT", null, 4, 6, false, atKst(today, 14));
+        event(a1.id(), tokenModel, "TOKEN", "rate_limit_requests", 0, 0, false,
+                atKst(yesterday, 12));
+        event(b.id(), tokenModel, "TOKEN", null, 5, 5, false, atKst(today, 12));
+        // Outside the requested period.
+        event(a1.id(), tokenModel, "TOKEN", null, 100, 100, false, atKst(today.minusDays(9), 12));
+        rollupService.refresh();
+
+        String period = "from=" + today.minusDays(6) + "&to=" + today;
+        List<String> lines = csv(export(orgViewerToken, period)
+                .andExpect(status().isOk()));
+        assertThat(lines).containsExactly(
+                "day,org_id,org_name,model,requests,failed,input_tokens,output_tokens,"
+                        + "priced_requests,cost_usd",
+                yesterday + "," + orgA.getPublicId() + "," + orgA.getName() + ","
+                        + tokenModel + ",1,0,0,0,0,",
+                today + "," + orgA.getPublicId() + "," + orgA.getName() + ","
+                        + tokenModel + ",2,0,11,22,0,",
+                today + "," + orgA.getPublicId() + "," + orgA.getName() + ","
+                        + "vendor/model,1,0,4,6,0,");
+
+        assertThat(csv(export(orgViewerToken, period + "&model=vendor/model")
+                .andExpect(status().isOk())))
+                .hasSize(2)
+                .last().asString().startsWith(today + "," + orgA.getPublicId());
+
+        // The workspace filter keeps only that workspace's keys, as on the screen.
+        assertThat(csv(export(orgViewerToken, period + "&workspaceId="
+                + workspaceA2.getPublicId()).andExpect(status().isOk())))
+                .containsExactly(lines.get(0), today + "," + orgA.getPublicId() + ","
+                        + orgA.getName() + "," + tokenModel + ",1,0,1,2,0,");
+
+        List<String> all = csv(export(sysViewerToken, period).andExpect(status().isOk()));
+        assertThat(all).hasSize(5).anyMatch(line -> line.contains(orgB.getPublicId().toString()));
+        assertThat(csv(export(multiOrgToken, period + "&orgId=" + orgB.getPublicId())
+                .andExpect(status().isOk())))
+                .containsExactly(all.get(0), today + "," + orgB.getPublicId() + ","
+                        + orgB.getName() + "," + tokenModel + ",1,0,5,5,0,");
+
+        export(orgViewerToken, period + "&orgId=" + orgB.getPublicId())
+                .andExpect(status().isNotFound());
+        export(orgViewerToken, period + "&workspaceId=" + UUID.randomUUID())
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void exportOverTheScreensWindowAddsUpToTheScreensDemand() throws Exception {
+        Key a1 = key(orgA, workspaceA1, "합계 A1", null, "0", false, null,
+                null, null, false);
+        Key b = key(orgB, workspaceB, "합계 B", null, "0", false, null,
+                null, null, false);
+        LocalDate today = LocalDate.now(ClockConfig.KST);
+        event(a1.id(), tokenModel, "TOKEN", null, 7, 9, false, atKst(today, 9));
+        event(a1.id(), "vendor/model", "CREDIT", null, 3, 1, false, atKst(today.minusDays(3), 9));
+        event(a1.id(), tokenModel, "TOKEN", null, 2, 2, false, atKst(today.minusDays(6), 9));
+        event(b.id(), tokenModel, "TOKEN", null, 50, 50, false, atKst(today, 9));
+        // The day before the seven-day window must stay out of both.
+        event(a1.id(), tokenModel, "TOKEN", null, 40, 40, false, atKst(today.minusDays(7), 9));
+        rollupService.refresh();
+
+        List<String> rows = csv(export(orgViewerToken, "from=" + today.minusDays(6)
+                + "&to=" + today).andExpect(status().isOk()));
+        long requests = 0;
+        long input = 0;
+        long output = 0;
+        for (String row : rows.subList(1, rows.size())) {
+            String[] cells = row.split(",", -1);
+            requests += Long.parseLong(cells[4]);
+            input += Long.parseLong(cells[6]);
+            output += Long.parseLong(cells[7]);
+        }
+        assertThat(new long[] {requests, input, output}).containsExactly(3, 12, 12);
+        usage(orgViewerToken, "days=7")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.demand.windows[0].days").value(7))
+                .andExpect(jsonPath("$.demand.windows[0].requests").value(requests))
+                .andExpect(jsonPath("$.demand.windows[0].inputTokens").value(input))
+                .andExpect(jsonPath("$.demand.windows[0].outputTokens").value(output));
+    }
+
+    @Test
+    void exportCarriesPricedAmountsAndNeutralisesSpreadsheetFormulas() throws Exception {
+        Org hostile = org("=HYPERLINK(\"x\"),\"기관\" " + UUID.randomUUID());
+        Workspace workspace = workspace("내보내기 수식 " + UUID.randomUUID());
+        Key key = key(hostile, workspace, "수식 키", null, "0", false, null,
+                null, null, false);
+        LocalDate today = LocalDate.now(ClockConfig.KST);
+        jdbcTemplate.update("""
+                insert into llm_usage_events
+                       (event_id, key_id, public_model_name, budget_axis, status,
+                        input_tokens, output_tokens, estimated, latency_ms, requested_at,
+                        cost_usd)
+                values (?, ?, ?, 'CREDIT', 'OK', 3, 4, false, 1, ?, 0.0125)
+                """, UUID.randomUUID().toString(), key.id(), tokenModel,
+                Timestamp.from(atKst(today, 12)));
+        rollupService.refresh();
+
+        List<String> lines = csv(export(sysViewerToken, "from=" + today + "&to=" + today
+                        + "&orgId=" + hostile.getPublicId())
+                .andExpect(status().isOk()));
+        assertThat(lines).containsExactly(lines.get(0),
+                today + "," + hostile.getPublicId() + ",\"'"
+                        + hostile.getName().replace("\"", "\"\"") + "\","
+                        + tokenModel + ",1,0,3,4,1,0.0125");
+    }
+
+    @Test
+    void exportBlanksBothAmountColumnsForAReaderWithoutCostWork() throws Exception {
+        Key key = key(orgA, workspaceA1, "금액 가림 키", null, "0", false, null,
+                null, null, false);
+        LocalDate today = LocalDate.now(ClockConfig.KST);
+        jdbcTemplate.update("""
+                insert into llm_usage_events
+                       (event_id, key_id, public_model_name, budget_axis, status,
+                        input_tokens, output_tokens, estimated, latency_ms, requested_at,
+                        cost_usd)
+                values (?, ?, ?, 'CREDIT', 'OK', 3, 4, false, 1, ?, 0.5)
+                """, UUID.randomUUID().toString(), key.id(), tokenModel,
+                Timestamp.from(atKst(today, 12)));
+        rollupService.refresh();
+        String period = "from=" + today + "&to=" + today;
+        String prefix = today + "," + orgA.getPublicId() + "," + orgA.getName() + ","
+                + tokenModel + ",1,0,3,4,";
+
+        assertThat(csv(export(token(observer(false)), period).andExpect(status().isOk())))
+                .containsExactly(String.join(",", AdminLlmUsageExportService.HEADER),
+                        prefix + ",");
+        assertThat(csv(export(token(observer(true)), period).andExpect(status().isOk())))
+                .containsExactly(String.join(",", AdminLlmUsageExportService.HEADER),
+                        prefix + "1,0.5");
+    }
+
+    /** An institution reader of workspace A1 with LLM observation, and cost reading when asked. */
+    private User observer(boolean money) {
+        User actor = user("usage-observer-" + UUID.randomUUID() + "@pusan.ac.kr", "관측 담당자",
+                UserRole.ORG_VIEWER, null);
+        java.util.Set<InstitutionWork> work = money
+                ? java.util.Set.of(InstitutionWork.LLM_OBSERVE, InstitutionWork.LLM_KEY_COST_READ)
+                : java.util.Set.of(InstitutionWork.LLM_OBSERVE);
+        var assignment = InstitutionAssignment.selected(actor.getPublicId(), orgA.getPublicId(),
+                work, java.util.Map.of(InstitutionWorkGroup.LLM,
+                        InstitutionWorkspaceScope.listed(java.util.Set.of(workspaceA1.getPublicId()))), 0);
+        var encoded = new InstitutionAssignmentCodec().encode(assignment);
+        jdbcTemplate.update("insert into user_org_roles(user_id, org_id, role, permission_mode, "
+                + "permission_payload, permission_revision) values (?, ?, ?::user_role, ?, ?::jsonb, "
+                + "nextval('institution_permission_revision_seq'))",
+                actor.getId(), orgA.getId(), assignment.displayRole().name(), encoded.mode(),
+                encoded.payload());
+        return actor;
+    }
+
+    private ResultActions export(String token, String query) throws Exception {
+        String suffix = query == null || query.isBlank() ? "" : "?" + query;
+        return mockMvc.perform(get("/api/v1/admin/llm/usage/export" + suffix)
+                .header("Authorization", "Bearer " + token));
+    }
+
+    /** CSV lines without the byte-order mark, which must be present. */
+    private static List<String> csv(ResultActions result) throws Exception {
+        String body = new String(result.andReturn().getResponse().getContentAsByteArray(),
+                StandardCharsets.UTF_8);
+        assertThat(body).startsWith("﻿").endsWith("\r\n");
+        return List.of(body.substring(1).split("\r\n"));
     }
 
     private ResultActions usage(String token, String query) throws Exception {
