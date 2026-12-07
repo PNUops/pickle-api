@@ -8,6 +8,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
  * storage/node entries carry no vmid, and untagged guests omit {@code tags}.
  * {@code cpu} (share of the allotted cores, 0..1), {@code mem} (bytes) and
  * {@code uptime} (seconds) are live values; stopped guests omit or zero them.
+ * {@code netin}/{@code netout} are bytes since the guest started.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record ClusterResource(
@@ -22,5 +23,7 @@ public record ClusterResource(
         String tags,
         Double cpu,
         Long mem,
-        Long uptime) {
+        Long uptime,
+        Long netin,
+        Long netout) {
 }
