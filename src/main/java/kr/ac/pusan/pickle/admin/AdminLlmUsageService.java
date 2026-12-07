@@ -292,7 +292,7 @@ public class AdminLlmUsageService {
                 consumerRequests - shownRequests, totalRequests - consumerRequests);
     }
 
-    private ScopeContext resolveScope(AuthenticatedUser actor, @Nullable UUID orgId,
+    ScopeContext resolveScope(AuthenticatedUser actor, @Nullable UUID orgId,
             @Nullable UUID workspaceId) {
         Long requestedOrgId = orgId == null ? null
                 : orgRepository.findByPublicId(orgId).map(Org::getId).orElse(null);
@@ -854,7 +854,7 @@ public class AdminLlmUsageService {
                 + institutionQueries.moneyKeyRows(context.actor()) + ")" + parts.clause() + ")", Boolean.class, parts.args().toArray()));
     }
 
-    private SqlParts scopedParts(ScopeContext context, String orgColumn,
+    SqlParts scopedParts(ScopeContext context, String orgColumn,
             String workspaceColumn) {
         StringBuilder clause = new StringBuilder(" and (" + institutionQueries.observationKeyRows(context.actor()) + ")");
         List<Object> args = new ArrayList<>();
@@ -960,10 +960,10 @@ public class AdminLlmUsageService {
                 "리소스를 찾을 수 없어요", "해당 워크스페이스를 찾을 수 없어요.");
     }
 
-    private record ScopeContext(OrgScope scope, @Nullable Workspace workspace, AuthenticatedUser actor) {
+    record ScopeContext(OrgScope scope, @Nullable Workspace workspace, AuthenticatedUser actor) {
     }
 
-    private record SqlParts(String clause, List<Object> args) {
+    record SqlParts(String clause, List<Object> args) {
     }
 
     private record DailyRow(LocalDate day, UsageTotals totals) {
