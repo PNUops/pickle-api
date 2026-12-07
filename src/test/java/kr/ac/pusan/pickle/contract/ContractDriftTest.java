@@ -190,6 +190,7 @@ class ContractDriftTest {
             "GET /admin/llm/status",
             "GET /admin/llm/metrics",
             "GET /admin/llm/usage",
+            "GET /admin/llm/usage/export",
             "GET /admin/llm/usage/performance",
             "GET /admin/course-reports",
             "GET /admin/course-reports/{workspaceId}",

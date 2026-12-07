@@ -2,15 +2,28 @@ package kr.ac.pusan.pickle.admin;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.UUID;
 import kr.ac.pusan.pickle.admin.dto.AdminLlmPerformanceResponse;
 import kr.ac.pusan.pickle.admin.dto.AdminLlmUsageResponse;
 import kr.ac.pusan.pickle.admin.dto.LlmConsumerSort;
 import kr.ac.pusan.pickle.security.AuthenticatedUser;
 import org.jspecify.annotations.Nullable;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -26,10 +39,74 @@ import org.springframework.web.bind.annotation.RestController;
         + "'SYS_VIEWER', 'SYS_MANAGER', 'SYS_ADMIN')")
 public class AdminLlmUsageController {
 
-    private final AdminLlmUsageService service;
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(AdminLlmUsageController.class);
 
-    public AdminLlmUsageController(AdminLlmUsageService service) {
+    static final String CSV_MEDIA_TYPE = "text/csv;charset=UTF-8";
+
+    private final AdminLlmUsageService service;
+    private final AdminLlmUsageExportService exportService;
+
+    public AdminLlmUsageController(AdminLlmUsageService service,
+            AdminLlmUsageExportService exportService) {
         this.service = service;
+        this.exportService = exportService;
+    }
+
+    @GetMapping("/export")
+    @Operation(operationId = "exportAdminLlmUsage", summary = "관리자 LLM 사용량 CSV 내보내기",
+            description = "KST 일별 rollup을 일자, 기관, 공개 모델별 행으로 내려받아요. "
+                    + "기간은 시작일과 종료일을 포함해 최대 366일이고 종료일은 오늘(KST)까지 선택할 수 있어요. "
+                    + "조회 범위와 금액 열 마스킹은 사용량 통계와 같아요. "
+                    + "금액을 읽을 수 없거나 가격이 매겨진 요청이 없는 행의 금액 열은 비어 있어요. "
+                    + "응답은 UTF-8 BOM으로 시작하고 서버에 모아 두지 않고 스트리밍해요.")
+    @ApiResponse(responseCode = "200", description = "CSV 파일",
+            content = @Content(mediaType = "text/csv",
+                    schema = @Schema(type = "string", format = "binary")))
+    public void export(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @Parameter(description = "시작일이에요(KST, 포함).", required = true)
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+            LocalDate from,
+            @Parameter(description = "종료일이에요(KST, 포함).", required = true)
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+            LocalDate to,
+            @Parameter(description = "조회할 기관이에요. 기관 계층에서는 맡은 기관만 지정할 수 있어요.")
+            @RequestParam(required = false) UUID orgId,
+            @Parameter(description = "행을 key 단계로 좁힐 workspace 공개 ID")
+            @RequestParam(required = false) UUID workspaceId,
+            @Parameter(description = "공개 모델 이름이에요. 지정하면 해당 모델의 행만 내보내요.")
+            @RequestParam(required = false) String model,
+            HttpServletResponse response) throws IOException {
+        // Everything that can reject the request runs before the first header is
+        // set, so a rejection still reaches the client as a problem body.
+        AdminLlmUsageExportService.Export export = exportService.prepare(
+                principal, from, to, orgId, workspaceId, model);
+        response.setContentType(CSV_MEDIA_TYPE);
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                .filename("llm-usage-" + export.from() + "-" + export.to() + ".csv")
+                .build().toString());
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        Writer out = new BufferedWriter(new OutputStreamWriter(
+                response.getOutputStream(), StandardCharsets.UTF_8));
+        // Spreadsheet programs read a BOM-less CSV in the system code page and
+        // break the Korean organisation names.
+        out.write('\uFEFF');
+        try {
+            exportService.write(export, out);
+        } catch (RuntimeException e) {
+            if (!response.isCommitted()) {
+                // Nothing has reached the client yet (the BOM and header are still
+                // buffered), so drop the CSV headers and let the error handler send
+                // an ordinary problem body instead of an empty attachment.
+                response.reset();
+                throw e;
+            }
+            // The status line is already sent and cannot change: the file ends
+            // short. A client that stopped reading also lands here.
+            log.warn("LLM usage export ended after the response was committed: {}",
+                    e.toString());
+        }
     }
 
     @GetMapping("/performance")
