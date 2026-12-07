@@ -1,14 +1,18 @@
 package kr.ac.pusan.pickle.audit;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 import kr.ac.pusan.pickle.audit.dto.ActivityEntryResponse;
 import kr.ac.pusan.pickle.audit.dto.AuditLogViewResponse;
+import kr.ac.pusan.pickle.common.web.CursorPageResponse;
 import kr.ac.pusan.pickle.common.web.PageResponse;
 import kr.ac.pusan.pickle.orgs.OrgScope;
 import kr.ac.pusan.pickle.security.AuthenticatedUser;
@@ -16,6 +20,7 @@ import kr.ac.pusan.pickle.security.institution.InstitutionAuthorization;
 import kr.ac.pusan.pickle.security.institution.InstitutionWork;
 import kr.ac.pusan.pickle.common.error.ApiException;
 import kr.ac.pusan.pickle.common.error.ErrorCodes;
+import kr.ac.pusan.pickle.common.error.FieldValidationError;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -99,8 +104,137 @@ public class AuditQueryService {
 
     @Transactional(readOnly = true)
     public PageResponse<AuditLogViewResponse> adminAudit(AuthenticatedUser actor,
-            String actorEmail, String action, String targetType, String targetId,
+            UUID actorId, String actorEmail, String action, String targetType, String targetId,
             LocalDate from, LocalDate to, UUID orgId, UUID targetOrgId, int page, int size) {
+        AdminFilter filter = adminFilter(actor, actorEmail, actorId, action, targetType, targetId,
+                from, to, orgId, targetOrgId);
+        long total = queryCount("select count(*)" + ADMIN_BASE + filter.where(), filter.params());
+        List<Object> params = new ArrayList<>(filter.params());
+        params.add(size);
+        params.add((long) page * size);
+        List<AuditLogViewResponse> content = jdbcTemplate.query(ADMIN_SELECT + ADMIN_BASE
+                + filter.where() + " order by a.created_at desc, a.id desc limit ? offset ?",
+                (rs, rowNum) -> adminRow(rs), params.toArray());
+        return pageOf(content, page, size, total);
+    }
+
+    /**
+     * Keyset variant of {@link #adminAudit}: rows are ordered by the total order
+     * {@code (created_at desc, id desc)} and each page resumes strictly after the
+     * cursor's tuple, so rows appended while paging never shift or duplicate a page.
+     * created_at is the transaction start, so a row whose created_at sorts ahead of
+     * the cursor (on a page already read) but which committed after that page was
+     * read is not returned by this walk; reading again from the newest row shows it.
+     * Rows that sort behind the cursor are returned on a later page. The scope
+     * predicate is part of the same WHERE clause as the cursor, so a forged cursor can
+     * only change the position, never the visible set.
+     */
+    @Transactional(readOnly = true)
+    public CursorPageResponse<AuditLogViewResponse> adminAuditByCursor(AuthenticatedUser actor,
+            UUID actorId, String actorEmail, String action, String targetType, String targetId,
+            LocalDate from, LocalDate to, UUID orgId, UUID targetOrgId, String cursor, int size) {
+        AdminFilter filter = adminFilter(actor, actorEmail, actorId, action, targetType, targetId,
+                from, to, orgId, targetOrgId);
+        StringBuilder where = new StringBuilder(filter.where());
+        List<Object> params = new ArrayList<>(filter.params());
+        if (cursor != null && !cursor.isBlank()) {
+            Cursor position = Cursor.decode(cursor);
+            where.append(" and (a.created_at, a.id) < (?, ?)");
+            params.add(Timestamp.from(position.createdAt()));
+            params.add(position.id());
+        }
+        params.add(size + 1);
+        List<CursorRow> rows = jdbcTemplate.query(ADMIN_SELECT + ", a.id as row_id" + ADMIN_BASE
+                + where + " order by a.created_at desc, a.id desc limit ?",
+                (rs, rowNum) -> new CursorRow(adminRow(rs), rs.getLong("row_id")),
+                params.toArray());
+        boolean hasNext = rows.size() > size;
+        List<CursorRow> pageRows = hasNext ? rows.subList(0, size) : rows;
+        String nextCursor = null;
+        if (hasNext) {
+            CursorRow last = pageRows.get(pageRows.size() - 1);
+            nextCursor = new Cursor(last.view().createdAt(), last.id()).encode();
+        }
+        return new CursorPageResponse<>(pageRows.stream().map(CursorRow::view).toList(), size,
+                hasNext, nextCursor);
+    }
+
+    private record CursorRow(AuditLogViewResponse view, long id) {
+    }
+
+    private record AdminFilter(String where, List<Object> params) {
+    }
+
+    private static final Instant EARLIEST_POSITION = Instant.parse("1970-01-01T00:00:00Z");
+    private static final Instant LATEST_POSITION = Instant.parse("9999-12-31T23:59:59Z");
+
+    /** Opaque resume position: the last row's timestamp (microsecond precision) and row id. */
+    private record Cursor(Instant createdAt, long id) {
+        String encode() {
+            String raw = createdAt.getEpochSecond() + "." + createdAt.getNano() + ":" + id;
+            return Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+        }
+
+        static Cursor decode(String cursor) {
+            try {
+                String raw = new String(Base64.getUrlDecoder().decode(cursor.strip()),
+                        StandardCharsets.UTF_8);
+                String[] parts = raw.split("[.:]");
+                if (parts.length != 3) {
+                    throw new IllegalArgumentException("shape");
+                }
+                long nanos = Long.parseLong(parts[1]);
+                if (nanos < 0 || nanos >= 1_000_000_000L) {
+                    throw new IllegalArgumentException("nanos");
+                }
+                Instant createdAt = Instant.ofEpochSecond(Long.parseLong(parts[0]), nanos);
+                long id = Long.parseLong(parts[2]);
+                // Only a position a real row could hold: inside the years PostgreSQL
+                // and java.sql.Timestamp both accept, and a positive row id. Anything
+                // else would otherwise fail later as a 500 instead of a 422.
+                if (createdAt.isBefore(EARLIEST_POSITION) || createdAt.isAfter(LATEST_POSITION)
+                        || id <= 0) {
+                    throw new IllegalArgumentException("range");
+                }
+                return new Cursor(createdAt, id);
+            } catch (RuntimeException e) {
+                throw ApiException.validationFailed(List.of(new FieldValidationError("cursor",
+                        "이전 응답의 nextCursor 값을 그대로 넘겨 주세요.")));
+            }
+        }
+    }
+
+    private static final String ADMIN_BASE =
+            " from audit_logs a left join users u on u.id = a.actor_id";
+
+    // u.public_id, not a.actor_id: the actor is reported by the identifier the API names
+    // accounts with. actor_id itself stays the internal key the join runs on. Same for
+    // a.public_id — a.id orders the page and never leaves the server.
+    private static final String ADMIN_SELECT = "select a.public_id, "
+            + "u.public_id as actor_public_id, "
+            + "a.actor_role, a.action, a.target_type, a.target_id, a.detail, a.ip, "
+            + "a.created_at, u.email as actor_email, u.name as actor_name, "
+            + ACTOR_ORG_NAME + " as org_name, "
+            + "(select o.public_id from orgs o where o.id = " + AuditTargetInstitutions.verifiedIdSql() + ") as target_org_public_id, "
+            + "a.target_org_name";
+
+    private AuditLogViewResponse adminRow(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new AuditLogViewResponse(rs.getObject("public_id", UUID.class),
+                rs.getObject("actor_public_id", UUID.class), rs.getString("actor_email"),
+                rs.getString("actor_name"), rs.getString("actor_role"),
+                rs.getString("action"), rs.getString("target_type"),
+                rs.getString("target_id"),
+                detailOf(rs.getString("detail")), rs.getString("ip"),
+                rs.getString("org_name"),
+                rs.getObject("target_org_public_id", UUID.class), rs.getString("target_org_name"),
+                rs.getObject("created_at", OffsetDateTime.class).toInstant());
+    }
+
+    /** Scope and filters shared by the offset and keyset admin listings. */
+    private AdminFilter adminFilter(AuthenticatedUser actor, String actorEmail, UUID actorId,
+            String action, String targetType, String targetId, LocalDate from, LocalDate to,
+            UUID orgId, UUID targetOrgId) {
         OrgScope scope = scopeOrgId(actor, orgId);
         StringBuilder where = new StringBuilder(" where 1 = 1");
         List<Object> params = new ArrayList<>();
@@ -112,6 +246,10 @@ public class AuditQueryService {
         if (actorEmail != null && !actorEmail.isBlank()) {
             where.append(" and u.email = ?"); // citext — case-insensitive
             params.add(actorEmail.strip());
+        }
+        if (actorId != null) {
+            where.append(" and u.public_id = ?");
+            params.add(actorId);
         }
         if (targetOrgId != null) {
             where.append(" and ").append(AuditTargetInstitutions.verifiedIdSql())
@@ -127,34 +265,7 @@ public class AuditQueryService {
             params.add(targetId.strip());
         }
         appendFilters(where, params, "a", action, from, to);
-
-        String base = " from audit_logs a left join users u on u.id = a.actor_id";
-        long total = queryCount("select count(*)" + base + where, params);
-        params.add(size);
-        params.add((long) page * size);
-        // u.public_id, not a.actor_id: the actor is reported by the identifier
-        // the API names accounts with. actor_id itself stays the internal key
-        // the join runs on. Same for a.public_id — a.id orders the page and
-        // never leaves the server.
-        List<AuditLogViewResponse> content = jdbcTemplate.query("select a.public_id, "
-                + "u.public_id as actor_public_id, "
-                + "a.actor_role, a.action, a.target_type, a.target_id, a.detail, a.ip, "
-                + "a.created_at, u.email as actor_email, u.name as actor_name, "
-                + ACTOR_ORG_NAME + " as org_name, "
-                + "(select o.public_id from orgs o where o.id = " + AuditTargetInstitutions.verifiedIdSql() + ") as target_org_public_id, "
-                + "a.target_org_name"
-                + base + where + " order by a.created_at desc, a.id desc limit ? offset ?",
-                (rs, rowNum) -> new AuditLogViewResponse(rs.getObject("public_id", UUID.class),
-                        rs.getObject("actor_public_id", UUID.class), rs.getString("actor_email"),
-                        rs.getString("actor_name"), rs.getString("actor_role"),
-                        rs.getString("action"), rs.getString("target_type"),
-                        rs.getString("target_id"),
-                        detailOf(rs.getString("detail")), rs.getString("ip"),
-                        rs.getString("org_name"),
-                        rs.getObject("target_org_public_id", UUID.class), rs.getString("target_org_name"),
-                        rs.getObject("created_at", OffsetDateTime.class).toInstant()),
-                params.toArray());
-        return pageOf(content, page, size, total);
+        return new AdminFilter(where.toString(), params);
     }
 
     // ── shared pieces ──────────────────────────────────────────────────────

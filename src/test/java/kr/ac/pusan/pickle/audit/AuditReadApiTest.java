@@ -232,6 +232,96 @@ class AuditReadApiTest {
     }
 
     @Test
+    void cursorPagesWalkTheScopedSetWithoutGapsOrDuplicates() throws Exception {
+        String action = "test." + runTag + ".cursor";
+        // One shared timestamp forces the id tiebreak of the ordering. The table is
+        // append-only, so the rows are inserted with it rather than updated to it.
+        java.sql.Timestamp sameMoment = java.sql.Timestamp.from(java.time.Instant.now());
+        for (int i = 0; i < 5; i++) {
+            jdbcTemplate.update("""
+                    insert into audit_logs (actor_id, actor_role, action, target_type, target_id,
+                                            detail, ip, created_at)
+                    values (?, 'USER', ?, 'vm', ?, '{}'::jsonb, '10.0.0.1', ?)
+                    """, self.getId(), action, String.valueOf(7000L + i), sameMoment);
+        }
+        List<String> seen = new java.util.ArrayList<>();
+        String cursor = null;
+        int pages = 0;
+        while (true) {
+            String url = "/api/v1/admin/audit/cursor?size=2&action=" + action
+                    + (cursor == null ? "" : "&cursor=" + cursor);
+            String body = mockMvc.perform(get(url).header("Authorization", "Bearer " + sysAdminToken))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+            com.jayway.jsonpath.DocumentContext json = com.jayway.jsonpath.JsonPath.parse(body);
+            seen.addAll(json.read("$.content[*].targetId"));
+            pages++;
+            if (!json.read("$.hasNext", Boolean.class)) {
+                assertThat(json.read("$.nextCursor", String.class)).isNull();
+                break;
+            }
+            cursor = json.read("$.nextCursor", String.class);
+        }
+        assertThat(pages).isEqualTo(3);
+        assertThat(seen).containsExactly("7004", "7003", "7002", "7001", "7000");
+    }
+
+    @Test
+    void cursorListingAppliesFiltersAndScopeAndRejectsBadCursors() throws Exception {
+        String targeted = "test." + runTag + ".targeted";
+        UUID selfPublicId = self.getPublicId();
+        // ORG_ADMIN sees only verified own-institution targets, cursor or not
+        mockMvc.perform(get("/api/v1/admin/audit/cursor?action=" + targeted)
+                        .header("Authorization", "Bearer " + orgAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.hasNext").value(false))
+                .andExpect(jsonPath("$.content[?(@.actorEmail=='aud.peer@pusan.ac.kr')]").doesNotExist());
+        // system-only rows never reach an institution admin
+        mockMvc.perform(get("/api/v1/admin/audit/cursor?action=test." + runTag + ".system")
+                        .header("Authorization", "Bearer " + orgAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(0));
+        // actor, target and period filters
+        mockMvc.perform(get("/api/v1/admin/audit/cursor?actorId=" + selfPublicId + "&targetType=vm"
+                        + "&targetId=5511&action=test." + runTag + ".vmdel&from=2000-01-01&to=2099-12-31")
+                        .header("Authorization", "Bearer " + sysAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].actorId").value(selfPublicId.toString()));
+        mockMvc.perform(get("/api/v1/admin/audit/cursor?from=2099-01-01")
+                        .header("Authorization", "Bearer " + sysAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(0));
+        // a forged cursor is rejected, an out-of-institution orgId stays masked, users are denied
+        mockMvc.perform(get("/api/v1/admin/audit/cursor?cursor=not-a-cursor")
+                        .header("Authorization", "Bearer " + sysAdminToken))
+                .andExpect(status().isUnprocessableContent())
+                .andExpect(jsonPath("$.errors[0].field").value("cursor"));
+        // well-formed but impossible positions are rejected the same way, not as a 500
+        for (String raw : List.of("99999999999999.0:1", "1700000000.0:0", "1700000000.1000000000:5")) {
+            String forged = java.util.Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            mockMvc.perform(get("/api/v1/admin/audit/cursor?cursor=" + forged)
+                            .header("Authorization", "Bearer " + sysAdminToken))
+                    .andExpect(status().isUnprocessableContent());
+        }
+        // the offset listing takes the same actor filter
+        mockMvc.perform(get("/api/v1/admin/audit?actorId=" + selfPublicId + "&action=test."
+                        + runTag + ".vmdel")
+                        .header("Authorization", "Bearer " + sysAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1));
+        mockMvc.perform(get("/api/v1/admin/audit/cursor?orgId=" + otherOrg.getPublicId())
+                        .header("Authorization", "Bearer " + orgAdminToken))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/admin/audit/cursor")
+                        .header("Authorization", "Bearer " + selfToken))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/admin/audit/cursor")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
     void currentMembershipAndResourceChangesCannotReclassifyAuditHistory() throws Exception {
         jdbcTemplate.update("delete from workspace_members where user_id in (?,?,?)",
                 self.getId(), peer.getId(), otherOrgUser.getId());

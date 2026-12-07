@@ -295,12 +295,18 @@ class VmNodeHandoffIntegrationTest {
     @Test
     void priorFlywayResourcesValidateWithAdditiveHandoffSchema(@TempDir Path migrations) throws Exception {
         try (var originals = Files.list(Path.of("src/main/resources/db/migration"))) {
-            for (Path file : originals.filter(p -> !p.getFileName().toString().startsWith("V148__")).toList()) {
+            // The jar before the handoff schema carries every migration below V148, and none at or after it.
+            for (Path file : originals.filter(p -> migrationVersion(p) < 148).toList()) {
                 Files.copy(file, migrations.resolve(file.getFileName()));
             }
         }
         org.flywaydb.core.Flyway.configure().dataSource(dataSource)
                 .locations("filesystem:" + migrations).load().validate();
+    }
+
+    private static int migrationVersion(Path file) {
+        String name = file.getFileName().toString();
+        return Integer.parseInt(name.substring(1, name.indexOf("__")));
     }
 
     private long addNode(String status) {
