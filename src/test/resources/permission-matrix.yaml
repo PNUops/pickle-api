@@ -1,4 +1,4 @@
-# Authorization matrix for API v0.121.0: 323 operations, seven account roles.
+# Authorization matrix for API v0.122.0: 324 operations, seven account roles.
 # PermissionMatrixTest verifies the operation set, coarse controller role admission,
 # and the unauthenticated boundary. It does not treat a display role as institution authority.
 #
@@ -171,6 +171,7 @@ operations:
   - { id: getAdminLlmStatus, method: GET, path: "/admin/llm/status", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: getAdminLlmMetrics, method: GET, path: "/admin/llm/metrics", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: getAdminLlmUsage, method: GET, path: "/admin/llm/usage", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
+  - { id: exportAdminLlmUsage, method: GET, path: "/admin/llm/usage/export", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: getAdminLlmPerformance, method: GET, path: "/admin/llm/usage/performance", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: listAdminCourseReports, method: GET, path: "/admin/course-reports", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
   - { id: getAdminCourseReport, method: GET, path: "/admin/course-reports/{workspaceId}", roles: { USER: deny, ORG_VIEWER: allow_institution_work, ORG_MANAGER: allow_institution_work, ORG_ADMIN: allow_institution_work, SYS_VIEWER: allow, SYS_MANAGER: allow, SYS_ADMIN: allow } }
