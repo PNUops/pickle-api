@@ -264,6 +264,7 @@ class ContractDriftTest {
             "GET /admin/workspaces/{workspaceId}/invitations",
             "GET /me/activity",
             "GET /admin/audit",
+            "GET /admin/audit/cursor",
             // Ops dashboards, drift, tasks, expiry (contract v0.5.0).
             "GET /admin/drift-findings",
             "POST /admin/drift-findings/{findingId}/resolve",
