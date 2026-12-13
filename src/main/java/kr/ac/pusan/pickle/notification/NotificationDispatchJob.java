@@ -287,12 +287,11 @@ public class NotificationDispatchJob {
 
     private void send(List<PendingMail> rows, UUID owner, String email, String subject, String text,
             String html) {
-        for (PendingMail row : rows) {
-            if (kr.ac.pusan.pickle.llm.alert.LlmUsageAlertAccess.EVENT.equals(row.event())
-                    && usageMailGuard.skipClaimed(row.id(), owner)) { return; }
-        }
         try {
-            mailSender.send(new MailMessage(email, subject, text, html));
+            if (!mailSender.sendIfPermitted(new MailMessage(email, subject, text, html),
+                    () -> canSendClaimed(rows, owner))) {
+                return;
+            }
         } catch (RuntimeException failure) {
             var result = MailDeliveryFailure.classify(failure);
             if (!result.definiteFailure()) {
@@ -319,6 +318,11 @@ public class NotificationDispatchJob {
                 log.warn("mail dispatch {} remains claimed until reconciliation", owner);
             }
         }
+    }
+
+    private boolean canSendClaimed(List<PendingMail> rows, UUID owner) {
+        return rows.stream().noneMatch(row -> kr.ac.pusan.pickle.llm.alert.LlmUsageAlertAccess.EVENT.equals(row.event())
+                && usageMailGuard.skipClaimed(row.id(), owner));
     }
 
     private void complete(List<PendingMail> rows, UUID owner, String state, String code, Instant next) {

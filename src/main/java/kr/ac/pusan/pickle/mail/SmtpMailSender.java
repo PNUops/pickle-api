@@ -5,6 +5,9 @@ import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -29,8 +32,13 @@ import org.springframework.stereotype.Component;
 @Profile({"staging", "prod"})
 public class SmtpMailSender implements MailSender {
 
+    private static final long SEND_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+
     private final JavaMailSender javaMailSender;
     private final String from;
+    private final ReentrantLock sendLock = new ReentrantLock(true);
+    private boolean hasAttemptedSend;
+    private long lastSendFinishedNanos;
 
     public SmtpMailSender(JavaMailSender javaMailSender,
             @Value("${pickle.mail.from:}") String from) {
@@ -75,6 +83,28 @@ public class SmtpMailSender implements MailSender {
 
     @Override
     public void send(MailMessage message) {
+        sendIfPermitted(message, () -> true);
+    }
+
+    @Override
+    public boolean sendIfPermitted(MailMessage message, BooleanSupplier permitted) {
+        try {
+            sendLock.lockInterruptibly();
+            try {
+                awaitSendSlot();
+                if (!permitted.getAsBoolean()) return false;
+                sendViaSmtp(message);
+                return true;
+            } finally {
+                sendLock.unlock();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw MailDeliveryFailure.preparationFailed();
+        }
+    }
+
+    private void sendViaSmtp(MailMessage message) {
         MimeMessage mime;
         try {
             mime = javaMailSender.createMimeMessage();
@@ -102,6 +132,18 @@ public class SmtpMailSender implements MailSender {
             // Spring also throws on close after send, so a generic MailSendException
             // is not proof of non-delivery and must not initiate another send.
             throw MailDeliveryFailure.classify(e).exception();
+        } finally {
+            lastSendFinishedNanos = System.nanoTime();
+            hasAttemptedSend = true;
+        }
+    }
+
+    private void awaitSendSlot() throws InterruptedException {
+        if (!hasAttemptedSend) return;
+        long elapsed = System.nanoTime() - lastSendFinishedNanos;
+        while (elapsed < SEND_INTERVAL_NANOS) {
+            TimeUnit.NANOSECONDS.sleep(SEND_INTERVAL_NANOS - elapsed);
+            elapsed = System.nanoTime() - lastSendFinishedNanos;
         }
     }
 }

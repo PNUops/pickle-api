@@ -14,6 +14,11 @@ import jakarta.mail.internet.MimeMultipart;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 
@@ -97,6 +102,84 @@ class SmtpMailSenderTest {
 
         assertThat(partTypes(javaMailSender.sent.getFirst()))
                 .singleElement().asString().startsWith("text/plain");
+    }
+
+    @Test
+    void repeatedSendsShareTenSlotsPerSecond() {
+        var sender = new SmtpMailSender(javaMailSender, "sender@example.test");
+        var message = MailMessage.text("recipient@example.test", "subject", "body");
+        long start = System.nanoTime();
+
+        for (int i = 0; i < 11; i++) {
+            sender.send(message);
+        }
+
+        assertThat(javaMailSender.sent).hasSize(11);
+        assertThat(System.nanoTime() - start).isGreaterThanOrEqualTo(TimeUnit.SECONDS.toNanos(1));
+    }
+
+    @Test
+    void aWaitingWorkerChecksPermissionAgainBeforeEnteringSmtp() throws Exception {
+        var firstStarted = new CountDownLatch(1);
+        var finishFirst = new CountDownLatch(1);
+        var secondWaiting = new CountDownLatch(1);
+        var checked = new CountDownLatch(1);
+        var allowed = new AtomicBoolean(true);
+        var attempts = new AtomicInteger();
+        var transport = new JavaMailSenderImpl() {
+            @Override
+            public void send(MimeMessage... messages) {
+                if (attempts.incrementAndGet() == 1) {
+                    firstStarted.countDown();
+                    try {
+                        assertThat(finishFirst.await(5, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(e);
+                    }
+                }
+            }
+        };
+        var sender = new SmtpMailSender(transport, "sender@example.test");
+        var message = MailMessage.text("recipient@example.test", "subject", "body");
+
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = workers.submit(() -> sender.send(message));
+            try {
+                assertThat(firstStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                var second = workers.submit(() -> {
+                    secondWaiting.countDown();
+                    return sender.sendIfPermitted(message, () -> {
+                        checked.countDown();
+                        return allowed.get();
+                    });
+                });
+                assertThat(secondWaiting.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(checked.await(250, TimeUnit.MILLISECONDS)).isFalse();
+                allowed.set(false);
+                finishFirst.countDown();
+                assertThat(second.get(5, TimeUnit.SECONDS)).isFalse();
+            } finally {
+                finishFirst.countDown();
+            }
+            first.get(5, TimeUnit.SECONDS);
+        }
+        assertThat(attempts).hasValue(1);
+    }
+
+    @Test
+    void interruptionBeforeSmtpPreservesTheInterruptAndDoesNotSend() {
+        var sender = new SmtpMailSender(javaMailSender, "sender@example.test");
+        var message = MailMessage.text("recipient@example.test", "subject", "body");
+
+        Thread.currentThread().interrupt();
+        try {
+            assertThatThrownBy(() -> sender.send(message)).isInstanceOf(RuntimeException.class);
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            assertThat(javaMailSender.sent).isEmpty();
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test
