@@ -5,6 +5,8 @@ import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -29,8 +31,13 @@ import org.springframework.stereotype.Component;
 @Profile({"staging", "prod"})
 public class SmtpMailSender implements MailSender {
 
+    private static final long SEND_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+
     private final JavaMailSender javaMailSender;
     private final String from;
+    private final ReentrantLock sendLock = new ReentrantLock(true);
+    private boolean hasAttemptedSend;
+    private long lastSendFinishedNanos;
 
     public SmtpMailSender(JavaMailSender javaMailSender,
             @Value("${pickle.mail.from:}") String from) {
@@ -97,11 +104,36 @@ public class SmtpMailSender implements MailSender {
             throw MailDeliveryFailure.preparationFailed();
         }
         try {
-            javaMailSender.send(mime);
+            sendThrottled(mime);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw MailDeliveryFailure.preparationFailed();
         } catch (RuntimeException e) {
             // Spring also throws on close after send, so a generic MailSendException
             // is not proof of non-delivery and must not initiate another send.
             throw MailDeliveryFailure.classify(e).exception();
+        }
+    }
+
+    /** Account and notification dispatch share this SMTP bean and its send budget. */
+    private void sendThrottled(MimeMessage mime) throws InterruptedException {
+        sendLock.lockInterruptibly();
+        try {
+            if (hasAttemptedSend) {
+                long elapsed = System.nanoTime() - lastSendFinishedNanos;
+                while (elapsed < SEND_INTERVAL_NANOS) {
+                    TimeUnit.NANOSECONDS.sleep(SEND_INTERVAL_NANOS - elapsed);
+                    elapsed = System.nanoTime() - lastSendFinishedNanos;
+                }
+            }
+            try {
+                javaMailSender.send(mime);
+            } finally {
+                lastSendFinishedNanos = System.nanoTime();
+                hasAttemptedSend = true;
+            }
+        } finally {
+            sendLock.unlock();
         }
     }
 }
