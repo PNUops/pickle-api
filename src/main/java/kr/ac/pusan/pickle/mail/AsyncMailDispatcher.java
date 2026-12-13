@@ -11,6 +11,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.slf4j.Logger;
@@ -50,6 +51,7 @@ public class AsyncMailDispatcher {
 
     private final MailSender mailSender;
     private final MailDeliveryJournal journal;
+    private final Supplier<Instant> now;
     private final ThreadPoolExecutor executor;
     private final ConcurrentMap<UUID, AccountSend> owned = new ConcurrentHashMap<>();
     /** Dispatched but not yet finished sends; {@link #awaitIdle} waits on this. */
@@ -62,8 +64,14 @@ public class AsyncMailDispatcher {
     }
 
     AsyncMailDispatcher(MailSender mailSender, MailDeliveryJournal journal, int threads, int queueCapacity) {
+        this(mailSender, journal, threads, queueCapacity, Instant::now);
+    }
+
+    AsyncMailDispatcher(MailSender mailSender, MailDeliveryJournal journal, int threads, int queueCapacity,
+            Supplier<Instant> now) {
         this.mailSender = mailSender;
         this.journal = journal;
+        this.now = now;
         this.executor = new ThreadPoolExecutor(threads, threads, 0L, TimeUnit.MILLISECONDS,
                 new LinkedBlockingQueue<>(queueCapacity),
                 runnable -> {
@@ -127,6 +135,7 @@ public class AsyncMailDispatcher {
         private final UUID owner = UUID.randomUUID();
         private final @Nullable Instant expiresAt;
         private final AtomicInteger phase = new AtomicInteger(QUEUED);
+        private boolean attemptStarted;
 
         AccountSend(MailMessage message, UUID deliveryId, @Nullable Instant expiresAt) {
             this.message = message;
@@ -138,18 +147,14 @@ public class AsyncMailDispatcher {
         public void run() {
             if (!phase.compareAndSet(QUEUED, RUNNING)) return;
             try {
-                if (stopping) {
-                    journal.skipAccount(deliveryId, "QUEUE_STOPPED");
-                    return;
-                }
-                if (expiresAt != null && !Instant.now().isBefore(expiresAt)) {
-                    journal.skipAccount(deliveryId, "EXPIRED_MESSAGE");
-                    return;
-                }
-                if (!journal.beginAccountAttempt(deliveryId, owner)) return;
+                if (!eligible()) return;
                 try {
-                    mailSender.send(message);
+                    if (!mailSender.sendIfPermitted(message, this::beginIfEligible)) return;
                 } catch (RuntimeException failure) {
+                    if (!attemptStarted) {
+                        finishBeforeAttempt();
+                        return;
+                    }
                     var classified = MailDeliveryFailure.classify(failure);
                     finish(classified.definiteFailure() ? "FAILED" : "UNKNOWN", classified.code());
                     return;
@@ -169,6 +174,36 @@ public class AsyncMailDispatcher {
             } finally {
                 phase.set(FINISHED);
                 complete();
+            }
+        }
+
+        private boolean beginIfEligible() {
+            attemptStarted = eligible() && journal.beginAccountAttempt(deliveryId, owner);
+            return attemptStarted;
+        }
+
+        private boolean eligible() {
+            if (stopping) {
+                journal.skipAccount(deliveryId, "QUEUE_STOPPED");
+                return false;
+            }
+            if (expiresAt != null && !now.get().isBefore(expiresAt)) {
+                journal.skipAccount(deliveryId, "EXPIRED_MESSAGE");
+                return false;
+            }
+            return true;
+        }
+
+        private void finishBeforeAttempt() {
+            if (!stopping) {
+                log.warn("account mail did not enter SMTP for {}", deliveryId);
+                return;
+            }
+            boolean interrupted = Thread.interrupted();
+            try {
+                journal.skipAccount(deliveryId, "QUEUE_STOPPED");
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
             }
         }
 

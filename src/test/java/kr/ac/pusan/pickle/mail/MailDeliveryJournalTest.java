@@ -10,6 +10,8 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import kr.ac.pusan.pickle.support.EmbeddedPostgresConfig;
 import kr.ac.pusan.pickle.user.User;
 import kr.ac.pusan.pickle.user.UserRepository;
@@ -174,6 +176,36 @@ class MailDeliveryJournalTest {
             assertThat(dispatcher.awaitIdle(Duration.ofSeconds(5))).isTrue();
             assertThat(account(address).get("state")).isEqualTo("SKIPPED");
             assertThat(account(address).get("failure_code")).isEqualTo("EXPIRED_MESSAGE");
+            assertThat(sends).hasValue(0);
+        } finally { dispatcher.shutdown(Duration.ZERO); }
+    }
+
+    @Test
+    void aLinkThatExpiresWhileWaitingForSmtpHasNoDeliveryAttempt() {
+        Instant now = Instant.now();
+        Instant expiresAt = now.plusSeconds(10);
+        var time = new AtomicReference<>(now);
+        var sends = new AtomicInteger();
+        MailSender sender = new MailSender() {
+            @Override
+            public void send(MailMessage message) {
+                sends.incrementAndGet();
+            }
+
+            @Override
+            public boolean sendIfPermitted(MailMessage message, BooleanSupplier permitted) {
+                time.set(expiresAt);
+                return MailSender.super.sendIfPermitted(message, permitted);
+            }
+        };
+        var dispatcher = new AsyncMailDispatcher(sender, journal, 1, 1, time::get);
+        String address = address();
+        try {
+            dispatcher.dispatch(message(address), "account.password_reset", null, expiresAt);
+            assertThat(dispatcher.awaitIdle(Duration.ofSeconds(5))).isTrue();
+            assertThat(account(address).get("state")).isEqualTo("SKIPPED");
+            assertThat(account(address).get("failure_code")).isEqualTo("EXPIRED_MESSAGE");
+            assertThat(account(address).get("attempts")).isEqualTo(0);
             assertThat(sends).hasValue(0);
         } finally { dispatcher.shutdown(Duration.ZERO); }
     }

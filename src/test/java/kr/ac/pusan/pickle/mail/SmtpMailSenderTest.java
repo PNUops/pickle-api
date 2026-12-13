@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
@@ -118,10 +119,12 @@ class SmtpMailSenderTest {
     }
 
     @Test
-    void aSecondWorkerWaitsForTheFirstTransportCallToFinish() throws Exception {
+    void aWaitingWorkerChecksPermissionAgainBeforeEnteringSmtp() throws Exception {
         var firstStarted = new CountDownLatch(1);
         var finishFirst = new CountDownLatch(1);
-        var secondStarted = new CountDownLatch(1);
+        var secondWaiting = new CountDownLatch(1);
+        var checked = new CountDownLatch(1);
+        var allowed = new AtomicBoolean(true);
         var attempts = new AtomicInteger();
         var transport = new JavaMailSenderImpl() {
             @Override
@@ -134,8 +137,6 @@ class SmtpMailSenderTest {
                         Thread.currentThread().interrupt();
                         throw new AssertionError(e);
                     }
-                } else {
-                    secondStarted.countDown();
                 }
             }
         };
@@ -146,16 +147,24 @@ class SmtpMailSenderTest {
             var first = workers.submit(() -> sender.send(message));
             try {
                 assertThat(firstStarted.await(5, TimeUnit.SECONDS)).isTrue();
-                var second = workers.submit(() -> sender.send(message));
-                assertThat(secondStarted.await(250, TimeUnit.MILLISECONDS)).isFalse();
+                var second = workers.submit(() -> {
+                    secondWaiting.countDown();
+                    return sender.sendIfPermitted(message, () -> {
+                        checked.countDown();
+                        return allowed.get();
+                    });
+                });
+                assertThat(secondWaiting.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(checked.await(250, TimeUnit.MILLISECONDS)).isFalse();
+                allowed.set(false);
                 finishFirst.countDown();
-                second.get(5, TimeUnit.SECONDS);
+                assertThat(second.get(5, TimeUnit.SECONDS)).isFalse();
             } finally {
                 finishFirst.countDown();
             }
             first.get(5, TimeUnit.SECONDS);
         }
-        assertThat(attempts).hasValue(2);
+        assertThat(attempts).hasValue(1);
     }
 
     @Test
