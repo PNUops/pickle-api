@@ -1104,6 +1104,18 @@ mvn spring-boot:run -Dspring-boot.run.profiles=dev   # :8080
 scripts/verify.sh        # checkstyle + mvn verify(전체 테스트) + 의존성 감사
 ```
 
+공식 레포지토리의 `develop` push 검증은 Maven이 만든 JAR을 다시 빌드하지 않고
+개발 후보 `artifact.jar`와 `provenance.json`으로 보존해요. Python 3.11 이상이 후보 검사에
+필요해요. 후보에는 전체 commit SHA, verify run과 attempt, 파일 SHA-256과 크기,
+OpenAPI 파일 SHA가 담겨요. Actions artifact는 하루 동안 보존하며 이름에 SHA와 run,
+attempt를 포함해요. PR과 `main` 검증은 개발 후보를 만들지 않아요.
+
+후보의 `build_target=development`는 배포 용도를 나타내요. API의 실제 Spring profile과
+DB·외부 연동 설정은 적용 시 따로 확인해요. 후보 manifest는 배포 승인 정보가 아니며,
+사용 전에 해당 run의 최종 성공을 확인해야 해요. Upload 후 표시되는 artifact ID와
+archive SHA-256은 내부 JAR의 SHA-256과 구분해요. 자동 배포나 다른 레포지토리로의
+dispatch는 실행하지 않아요.
+
 - 프로파일을 지정해야 해요. `MailSender`가 프로파일별로 제공되어 없으면 실행할 수 없어요.
 - dev 메일은 SMTP로 보내지 않고 `MockMailSender`가 `PICKLE_MOCK_MAIL_SPOOL`
   (기본 `/var/lib/pickle/mock-mail.log`)에 적어요. 가입 인증 링크도 이 파일에서 확인해요.

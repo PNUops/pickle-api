@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Without this the job's token carries whatever the repository default grants.
-# Nothing here writes anything.
+# Source checkout is read-only; candidate upload uses the runner artifact service.
 permissions:
   contents: read
 
@@ -32,10 +32,37 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
           cache: maven
       - name: Run verification
+        id: verification
         run: bash scripts/verify.sh
+      - name: Prepare development candidate
+        if: ${{ success() && github.repository == 'PNUops/pickle-api' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+        env:
+          CANDIDATE_VERIFY_OUTCOME: ${{ steps.verification.outcome }}
+        run: python3 -B scripts/prepare-development-candidate.py --output "$RUNNER_TEMP/development-candidate"
+      - name: Upload development candidate
+        id: candidate_upload
+        if: ${{ success() && github.repository == 'PNUops/pickle-api' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: development-api-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/development-candidate/artifact.jar
+            ${{ runner.temp }}/development-candidate/provenance.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Record uploaded candidate identity
+        if: ${{ success() && github.repository == 'PNUops/pickle-api' && github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+        env:
+          ARTIFACT_ID: ${{ steps.candidate_upload.outputs.artifact-id }}
+          ARCHIVE_SHA256: ${{ steps.candidate_upload.outputs.artifact-digest }}
+        run: |
+          test -n "$ARTIFACT_ID" && test -n "$ARCHIVE_SHA256"
+          printf 'Candidate artifact ID: %s\nArchive SHA-256: %s\nFinal workflow success must be checked before use.\n' "$ARTIFACT_ID" "$ARCHIVE_SHA256" >> "$GITHUB_STEP_SUMMARY"
