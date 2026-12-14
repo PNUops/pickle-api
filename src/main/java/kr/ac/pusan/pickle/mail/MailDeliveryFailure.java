@@ -13,13 +13,18 @@ import org.springframework.mail.MailPreparationException;
 import org.springframework.mail.MailSendException;
 
 /** Safe delivery evidence; exception text and MIME message objects never become metadata. */
-public record MailDeliveryFailure(String code, boolean definiteFailure) {
+public record MailDeliveryFailure(String code, boolean definiteFailure, boolean temporaryRejection) {
     private static final MailDeliveryFailure UNKNOWN = new MailDeliveryFailure("MAIL_DELIVERY_UNKNOWN", false);
     private static final MailDeliveryFailure REJECTED = new MailDeliveryFailure("SMTP_REJECTED", true);
+    private static final MailDeliveryFailure TEMPORARY_REJECTION = new MailDeliveryFailure("SMTP_REJECTED", true, true);
     private static final MailDeliveryFailure PREPARATION = new MailDeliveryFailure("MAIL_PREPARATION_FAILED", true);
     private static final MailDeliveryFailure AUTHENTICATION = new MailDeliveryFailure("MAIL_AUTHENTICATION_FAILED", true);
     private static final MailDeliveryFailure CONNECTION = new MailDeliveryFailure("MAIL_CONNECTION_FAILED", true);
     private static final MailDeliveryFailure DISABLED = new MailDeliveryFailure("MAIL_DELIVERY_DISABLED", true);
+
+    public MailDeliveryFailure(String code, boolean definiteFailure) {
+        this(code, definiteFailure, false);
+    }
 
     public MailDeliveryFailure {
         boolean known = switch (code) {
@@ -29,6 +34,9 @@ public record MailDeliveryFailure(String code, boolean definiteFailure) {
             default -> throw new IllegalArgumentException("Unsupported mail failure code");
         };
         if (known != definiteFailure) throw new IllegalArgumentException("Inconsistent mail failure evidence");
+        if (temporaryRejection && !"SMTP_REJECTED".equals(code)) {
+            throw new IllegalArgumentException("Only SMTP rejection can be temporary");
+        }
     }
 
     public static MailDeliveryFailure classify(RuntimeException failure) {
@@ -75,7 +83,11 @@ public record MailDeliveryFailure(String code, boolean definiteFailure) {
                 branch.addAll(visited);
                 MailDeliveryFailure classified = classifyCause(messageFailure, branch);
                 if (!classified.definiteFailure()) return UNKNOWN;
-                result = result == null ? classified : result;
+                if (result == null) {
+                    result = classified;
+                } else if (result.temporaryRejection() && !classified.temporaryRejection()) {
+                    result = REJECTED;
+                }
             }
             return result == null ? UNKNOWN : result;
         }
@@ -105,7 +117,8 @@ public record MailDeliveryFailure(String code, boolean definiteFailure) {
         // without adding a compile dependency or inspecting provider messages/addresses.
         try {
             int returnCode = ((Number) failure.getClass().getMethod("getReturnCode").invoke(failure)).intValue();
-            return returnCode >= 400 && returnCode < 600 ? REJECTED : UNKNOWN;
+            if (returnCode >= 400 && returnCode < 500) return TEMPORARY_REJECTION;
+            return returnCode >= 500 && returnCode < 600 ? REJECTED : UNKNOWN;
         } catch (ReflectiveOperationException | ClassCastException | SecurityException ignored) {
             return UNKNOWN;
         }

@@ -10,20 +10,26 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import jakarta.servlet.http.Cookie;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import kr.ac.pusan.pickle.mail.AsyncMailDispatcher;
 import kr.ac.pusan.pickle.mail.MailMessage;
 import kr.ac.pusan.pickle.mail.MockMailSender;
 import kr.ac.pusan.pickle.support.EmbeddedPostgresConfig;
+import kr.ac.pusan.pickle.user.User;
+import kr.ac.pusan.pickle.user.UserRepository;
+import kr.ac.pusan.pickle.user.UserStatus;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -66,6 +72,15 @@ class AuthFlowTest {
 
     @Autowired
     private AsyncMailDispatcher mailDispatcher;
+
+    @Autowired
+    private EmailVerificationRepository emailVerifications;
+
+    @Autowired
+    private UserRepository users;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @Test
     void fullAuthLifecycle() throws Exception {
@@ -244,6 +259,44 @@ class AuthFlowTest {
         postJson("/api/v1/auth/login", Map.of("email", email, "password", PASSWORD))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("AUTH_EMAIL_NOT_VERIFIED"));
+    }
+
+    @Test
+    void aDelayedAuthLinkNeedsTheOriginalAddressAndAnEligibleAccount() {
+        String address = "retry." + UUID.randomUUID() + "@pusan.ac.kr";
+        var user = users.save(new User(address, "{test-no-login}", "계정 메일 검증"));
+        Instant now = Instant.now();
+        Instant expiresAt = now.plusSeconds(60);
+        String signupHash = TokenHasher.sha256Hex(TokenHasher.newToken());
+        String resetHash = TokenHasher.sha256Hex(TokenHasher.newToken());
+        emailVerifications.save(new EmailVerification(user.getId(), signupHash, VerificationPurpose.SIGNUP, expiresAt));
+        var reset = emailVerifications.save(new EmailVerification(user.getId(), resetHash,
+                VerificationPurpose.PASSWORD_RESET, expiresAt));
+
+        assertThat(emailVerifications.usableForMailRetry(signupHash, VerificationPurpose.SIGNUP, address,
+                UserStatus.PENDING_VERIFICATION, now)).isTrue();
+        assertThat(emailVerifications.usableForMailRetry(resetHash, VerificationPurpose.PASSWORD_RESET, address,
+                UserStatus.ACTIVE, now)).isFalse();
+
+        user.setStatus(UserStatus.ACTIVE);
+        user.setEmailVerifiedAt(now);
+        users.save(user);
+        assertThat(emailVerifications.usableForMailRetry(signupHash, VerificationPurpose.SIGNUP, address,
+                UserStatus.PENDING_VERIFICATION, now)).isFalse();
+        assertThat(emailVerifications.usableForMailRetry(resetHash, VerificationPurpose.PASSWORD_RESET, address,
+                UserStatus.ACTIVE, now)).isTrue();
+        assertThat(emailVerifications.usableForMailRetry(resetHash, VerificationPurpose.PASSWORD_RESET, address,
+                UserStatus.ACTIVE, expiresAt.plusSeconds(1))).isFalse();
+
+        String newAddress = "changed." + address;
+        jdbc.update("update users set email = ? where id = ?", newAddress, user.getId());
+        assertThat(emailVerifications.usableForMailRetry(resetHash, VerificationPurpose.PASSWORD_RESET, address,
+                UserStatus.ACTIVE, now)).isFalse();
+        assertThat(emailVerifications.usableForMailRetry(resetHash, VerificationPurpose.PASSWORD_RESET, newAddress,
+                UserStatus.ACTIVE, now)).isTrue();
+        jdbc.update("update email_verifications set used_at = now() where id = ?", reset.getId());
+        assertThat(emailVerifications.usableForMailRetry(resetHash, VerificationPurpose.PASSWORD_RESET, newAddress,
+                UserStatus.ACTIVE, now)).isFalse();
     }
 
     @Test

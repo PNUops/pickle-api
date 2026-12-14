@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -16,6 +17,7 @@ import kr.ac.pusan.pickle.support.EmbeddedPostgresConfig;
 import kr.ac.pusan.pickle.user.User;
 import kr.ac.pusan.pickle.user.UserRepository;
 import kr.ac.pusan.pickle.user.UserStatus;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -246,7 +248,7 @@ class MailDeliveryJournalTest {
     }
 
     @Test
-    void accountSenderFailureIsClassifiedWithoutAnAutomaticSecondAttempt() {
+    void accountPermanentAndUnknownFailuresAreNeverRetried() {
         for (boolean definite : new boolean[] {true, false}) {
             String address = address();
             var sends = new AtomicInteger();
@@ -265,6 +267,151 @@ class MailDeliveryJournalTest {
                 assertThat(sends).hasValue(1);
             } finally { dispatcher.shutdown(Duration.ZERO); }
         }
+    }
+
+    @Test
+    void temporaryRejectionRetriesTheSameMailAsADistinctAttempt() {
+        String address = address();
+        MailMessage original = message(address);
+        var sends = new AtomicInteger();
+        var dispatcher = new AsyncMailDispatcher(attempt -> {
+            assertThat(attempt).isSameAs(original);
+            if (sends.incrementAndGet() == 1) throw temporaryRejection();
+        }, journal, 1, 1, Instant::now, List.of(Duration.ZERO, Duration.ZERO));
+        try {
+            dispatcher.dispatch(original, "account.password_reset", null, Instant.now().plusSeconds(60));
+            assertThat(dispatcher.awaitIdle(Duration.ofSeconds(5))).isTrue();
+            var row = account(address);
+            assertThat(row).containsEntry("state", "SENT").containsEntry("attempts", 2)
+                    .containsEntry("next_attempt_at", null).containsEntry("link_path", null);
+            assertThat(row.toString()).doesNotContain("secret-token", "secret-body", "private-subject");
+            UUID id = (UUID) row.get("public_id");
+            assertThat(attempts(id)).containsExactly("FAILED", "SENT");
+            assertThat(jdbc.queryForObject("""
+                    select count(distinct a.dispatch_id) from mail_delivery_attempts a
+                      join mail_deliveries d on d.id = a.delivery_id where d.public_id = ?
+                    """, Integer.class, id)).isEqualTo(2);
+            assertThat(sends).hasValue(2);
+        } finally { dispatcher.shutdown(Duration.ZERO); }
+    }
+
+    @Test
+    void repeatedTemporaryRejectionsStopAfterThreeAttempts() {
+        String address = address();
+        var sends = new AtomicInteger();
+        var dispatcher = new AsyncMailDispatcher(message -> {
+            sends.incrementAndGet();
+            throw temporaryRejection();
+        }, journal, 1, 1, Instant::now, List.of(Duration.ZERO, Duration.ZERO));
+        try {
+            dispatcher.dispatch(message(address));
+            assertThat(dispatcher.awaitIdle(Duration.ofSeconds(5))).isTrue();
+            var row = account(address);
+            assertThat(row).containsEntry("state", "FAILED").containsEntry("attempts", 3)
+                    .containsEntry("failure_code", "SMTP_REJECTED").containsEntry("next_attempt_at", null);
+            assertThat(attempts((UUID) row.get("public_id"))).containsExactly("FAILED", "FAILED", "FAILED");
+            assertThat(sends).hasValue(3);
+        } finally { dispatcher.shutdown(Duration.ZERO); }
+    }
+
+    @Test
+    void aTemporaryRejectionDoesNotSchedulePastOrAtTheOriginalExpiry() {
+        String address = address();
+        Instant now = Instant.now();
+        var sends = new AtomicInteger();
+        var dispatcher = new AsyncMailDispatcher(message -> {
+            sends.incrementAndGet();
+            throw temporaryRejection();
+        }, journal, 1, 1, () -> now);
+        try {
+            dispatcher.dispatch(message(address), "account.password_reset", null, now.plusSeconds(60));
+            assertThat(dispatcher.awaitIdle(Duration.ofSeconds(5))).isTrue();
+            assertThat(account(address)).containsEntry("state", "FAILED").containsEntry("attempts", 1)
+                    .containsEntry("next_attempt_at", null);
+            assertThat(sends).hasValue(1);
+        } finally { dispatcher.shutdown(Duration.ZERO); }
+    }
+
+    @Test
+    void aRetryRechecksExpiryAndLinkValidityAfterTransportAdmission() {
+        for (boolean expires : List.of(true, false)) {
+            String address = address();
+            Instant originalNow = Instant.now();
+            Instant expiresAt = originalNow.plusSeconds(60);
+            var now = new AtomicReference<>(originalNow);
+            var transportCalls = new AtomicInteger();
+            var sends = new AtomicInteger();
+            MailSender sender = new MailSender() {
+                @Override
+                public void send(MailMessage message) {
+                    if (sends.incrementAndGet() == 1) throw temporaryRejection();
+                }
+
+                @Override
+                public boolean sendIfPermitted(MailMessage message, BooleanSupplier permitted) {
+                    if (transportCalls.incrementAndGet() == 2) {
+                        now.set(expires ? expiresAt : originalNow.plusSeconds(1));
+                    }
+                    return MailSender.super.sendIfPermitted(message, permitted);
+                }
+            };
+            var dispatcher = new AsyncMailDispatcher(sender, journal, 1, 1, now::get, List.of(Duration.ZERO));
+            try {
+                dispatcher.dispatch(message(address), "account.password_reset", null, expiresAt,
+                        () -> now.get().equals(originalNow));
+                assertThat(dispatcher.awaitIdle(Duration.ofSeconds(5))).isTrue();
+                var row = account(address);
+                assertThat(row).containsEntry("state", "SKIPPED").containsEntry("attempts", 1)
+                        .containsEntry("failure_code", expires ? "EXPIRED_MESSAGE" : "ACCOUNT_LINK_INACTIVE")
+                        .containsEntry("next_attempt_at", null);
+                assertThat(attempts((UUID) row.get("public_id"))).containsExactly("FAILED");
+                assertThat(transportCalls).hasValue(2);
+                assertThat(sends).hasValue(1);
+            } finally { dispatcher.shutdown(Duration.ZERO); }
+        }
+    }
+
+    @Test
+    void aDelayedRetryCountsAgainstCapacityAndStopsWithoutAnotherAttempt() throws Exception {
+        String retrying = address();
+        String fresh = address();
+        String rejected = address();
+        var freshStarted = new CountDownLatch(1);
+        var releaseFresh = new CountDownLatch(1);
+        var dispatcher = new AsyncMailDispatcher(message -> {
+            if (retrying.equals(message.to())) throw temporaryRejection();
+            freshStarted.countDown();
+            await(releaseFresh);
+        }, journal, 1, 1);
+        try {
+            dispatcher.dispatch(message(retrying));
+            dispatcher.dispatch(message(fresh));
+            assertThat(freshStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            var pending = account(retrying);
+            assertThat(pending).containsEntry("state", "PENDING").containsEntry("attempts", 1);
+            assertThat(pending.get("next_attempt_at")).isNotNull();
+            dispatcher.dispatch(message(rejected));
+            assertThat(account(rejected)).containsEntry("state", "SKIPPED").containsEntry("failure_code", "QUEUE_FULL");
+
+            var stopping = CompletableFuture.runAsync(() -> dispatcher.shutdown(Duration.ofSeconds(10)));
+            Awaitility.await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(account(retrying))
+                    .containsEntry("state", "SKIPPED").containsEntry("failure_code", "QUEUE_STOPPED"));
+            assertThat(stopping.isDone()).isFalse();
+            assertThat(account(retrying)).containsEntry("state", "SKIPPED").containsEntry("attempts", 1)
+                    .containsEntry("failure_code", "QUEUE_STOPPED").containsEntry("next_attempt_at", null);
+            assertThat(attempts((UUID) pending.get("public_id"))).containsExactly("FAILED");
+            releaseFresh.countDown();
+            stopping.get(5, TimeUnit.SECONDS);
+            assertThat(account(fresh)).containsEntry("state", "SENT");
+        } finally {
+            releaseFresh.countDown();
+            assertThat(dispatcher.awaitIdle(Duration.ofSeconds(5))).isTrue();
+            dispatcher.shutdown(Duration.ZERO);
+        }
+    }
+
+    private static RuntimeException temporaryRejection() {
+        return new MailDeliveryFailure("SMTP_REJECTED", true, true).exception();
     }
 
     @Test

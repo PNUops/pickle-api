@@ -59,12 +59,28 @@ class MailDeliveryFailureTest {
     }
 
     @Test
-    void explicitNegativeDataResponsesAreDefiniteRejections() throws Exception {
-        for (int code : new int[] {451, 554}) {
+    void onlyExplicitTemporarySmtpResponsesAllowRetry() throws Exception {
+        for (int code : new int[] {451, 454, 554}) {
             var failed = smtpFailure(code, null);
-            assertThat(MailDeliveryFailure.classify(new MailSendException(Map.of(new Object(), failed))))
-                    .as("SMTP response %s", code).isEqualTo(new MailDeliveryFailure("SMTP_REJECTED", true));
+            var evidence = MailDeliveryFailure.classify(new MailSendException(Map.of(new Object(), failed)));
+            assertThat(evidence).as("SMTP response %s", code)
+                    .isEqualTo(new MailDeliveryFailure("SMTP_REJECTED", true, code < 500));
+            assertThat(MailDeliveryFailure.classify(evidence.exception())).isEqualTo(evidence);
+            assertSafe(evidence.exception());
         }
+    }
+
+    @Test
+    void permanentOrUncertainBatchesDoNotAllowRetryEvenWithATemporaryRejection() throws Exception {
+        var temporary = smtpFailure(454, null);
+        var permanent = smtpFailure(554, null);
+        var accepted = smtpFailure(454, new Address[] {new InternetAddress("synthetic@example.test")});
+        assertThat(MailDeliveryFailure.classify(new MailSendException(
+                Map.of(new Object(), temporary, new Object(), permanent))))
+                .isEqualTo(new MailDeliveryFailure("SMTP_REJECTED", true));
+        assertThat(MailDeliveryFailure.classify(new MailSendException(
+                Map.of(new Object(), temporary, new Object(), accepted))))
+                .isEqualTo(new MailDeliveryFailure("MAIL_DELIVERY_UNKNOWN", false));
     }
 
     @Test
