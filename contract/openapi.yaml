@@ -4701,6 +4701,112 @@ components:
       - "docType"
       - "version"
       type: "object"
+    CourseGuidanceAction:
+      enum:
+      - "ISSUE_KEY"
+      - "OPEN_RESOURCE"
+      type: "string"
+    CourseGuidanceCourse:
+      properties:
+        id:
+          format: "uuid"
+          type: "string"
+        kind:
+          $ref: "#/components/schemas/WorkspaceKind"
+        myRole:
+          $ref: "#/components/schemas/WorkspaceMemberRole"
+        name:
+          type: "string"
+      required:
+      - "id"
+      - "kind"
+      - "myRole"
+      - "name"
+      type: "object"
+    CourseGuidancePaidProvisioningState:
+      enum:
+      - "CONNECTED"
+      - "NOT_CONNECTED"
+      type: "string"
+    CourseGuidanceReservation:
+      properties:
+        displayName:
+          type: "string"
+        id:
+          format: "uuid"
+          type: "string"
+        nextAction:
+          anyOf:
+          - $ref: "#/components/schemas/CourseGuidanceAction"
+          - type: "null"
+          description: "현재 개인 권한으로 이어갈 수 있는 행동이에요. null이면 제공할 자원 동작이 없어요."
+        recipientStatus:
+          $ref: "#/components/schemas/RequestRecipientStatus"
+          description: "대상자의 처리 상태예요. CREATED는 자원 행 등록이며 사용 준비 완료와 달라요. 승인 전 QUEUED는\
+            \ 승인 대기예요."
+        requestStatus:
+          $ref: "#/components/schemas/RequestStatus"
+        resource:
+          anyOf:
+          - $ref: "#/components/schemas/CourseGuidanceResource"
+          - type: "null"
+          description: "신청과 공간의 연결이 일치하고 현재 개인 접근 권한으로 상세를 읽을 수 있을 때만 제공해요."
+        resourceAccessible:
+          type: "boolean"
+        type:
+          $ref: "#/components/schemas/ResourceType"
+        workspaceId:
+          format: "uuid"
+          type: "string"
+      required:
+      - "displayName"
+      - "id"
+      - "recipientStatus"
+      - "requestStatus"
+      - "resourceAccessible"
+      - "type"
+      - "workspaceId"
+      type: "object"
+    CourseGuidanceResource:
+      properties:
+        id:
+          format: "uuid"
+          type: "string"
+        llmStatus:
+          anyOf:
+          - $ref: "#/components/schemas/LlmApiKeyStatus"
+          - type: "null"
+          description: "현재 키 상태예요. ACTIVE는 키 발급 상태이며 모든 모델의 실제 사용 성공을 보장하지 않아요."
+        name:
+          type: "string"
+        paidProvisioningState:
+          anyOf:
+          - $ref: "#/components/schemas/CourseGuidancePaidProvisioningState"
+          - type: "null"
+          description: "개인 키 상세의 유료 연결 여부와 같은 상태예요. 금액과 사업계정 정보는 제공하지 않아요."
+        vmStatus:
+          anyOf:
+          - $ref: "#/components/schemas/VmStatus"
+          - type: "null"
+      required:
+      - "id"
+      - "name"
+      type: "object"
+    CourseGuidanceResponse:
+      description: "현재 참여 중인 수업 공간 전체와 본인에게 지정된 신청 대상자 처리 결과예요. 새로 가입한 공간이나 읽음 여부를\
+        \ 뜻하지 않아요."
+      properties:
+        courses:
+          items:
+            $ref: "#/components/schemas/CourseGuidanceCourse"
+          type: "array"
+        reservations:
+          $ref: "#/components/schemas/PageResponseCourseGuidanceReservation"
+          description: "본인 대상자 결과의 페이지예요. 신청과 대상자 상태, 실제 자원 상태를 구분해요."
+      required:
+      - "courses"
+      - "reservations"
+      type: "object"
     CourseReportDay:
       properties:
         costUsd:
@@ -12102,6 +12208,31 @@ components:
       - "totalElements"
       - "totalPages"
       type: "object"
+    PageResponseCourseGuidanceReservation:
+      properties:
+        content:
+          items:
+            $ref: "#/components/schemas/CourseGuidanceReservation"
+          type: "array"
+        page:
+          format: "int32"
+          type: "integer"
+        size:
+          format: "int32"
+          type: "integer"
+        totalElements:
+          format: "int64"
+          type: "integer"
+        totalPages:
+          format: "int32"
+          type: "integer"
+      required:
+      - "content"
+      - "page"
+      - "size"
+      - "totalElements"
+      - "totalPages"
+      type: "object"
     PageResponseDnsDomainView:
       properties:
         content:
@@ -16649,7 +16780,7 @@ info:
   description: "부산대학교 클라우드 플랫폼 Pickle의 REST API예요. JWT Bearer로 인증해요. 오류 응답은 RFC 9457\
     \ problem+json(Problem 스키마)을 따라요."
   title: "Pickle API"
-  version: "0.125.0"
+  version: "0.126.0"
 openapi: "3.1.0"
 paths:
   /admin/announcements:
@@ -24866,6 +24997,42 @@ paths:
           description: "오류: 상태 코드와 무관하게 Problem 형태"
       tags:
       - "consent-controller"
+  /me/course-guidance:
+    get:
+      description: "현재 참여 중인 수업 공간 전체와 본인 대상자 결과를 조회해요. 대상자 결과는 최신 등록 순이며 page는 0부\
+        터, size는 1~100이에요. 조회는 가입이나 자원 생성, 알림 확인 상태를 변경하지 않아요."
+      operationId: "getMyCourseGuidance"
+      parameters:
+      - in: "query"
+        name: "page"
+        required: false
+        schema:
+          default: 0
+          format: "int32"
+          type: "integer"
+      - in: "query"
+        name: "size"
+        required: false
+        schema:
+          default: 20
+          format: "int32"
+          type: "integer"
+      responses:
+        "200":
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CourseGuidanceResponse"
+          description: "OK"
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: "오류: 상태 코드와 무관하게 Problem 형태"
+      summary: "내 수업 공간과 예약 결과"
+      tags:
+      - "course-guidance-controller"
   /me/identities/{provider}:
     delete:
       operationId: "unlinkIdentity"
