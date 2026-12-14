@@ -61,6 +61,7 @@ class ContractDriftTest {
 
     /** The implemented surface ("METHOD path") — runtime must expose exactly this. */
     private static final Set<String> IMPLEMENTED = Set.of(
+            "GET /me/course-guidance",
             "GET /me/institution-authority",
             "GET /admin/llm/roster-account-references",
             "PUT /admin/orgs/{orgId}/operations/request-mail",
