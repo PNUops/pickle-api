@@ -13,6 +13,7 @@ package kr.ac.pusan.pickle.notification;
 public enum NotificationEvent {
 
     LLM_USAGE_THRESHOLD("llm.usage.threshold", NotificationImportance.NORMAL),
+    LLM_ACCOUNT_ALLOCATION_SHORTAGE("llm.account.allocation_shortage", NotificationImportance.NORMAL),
 
     GPU_UPDATE("gpu.update", NotificationImportance.NORMAL),
     GPU_REVIEW("gpu.review", NotificationImportance.HIGH),

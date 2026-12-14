@@ -17,6 +17,7 @@ import kr.ac.pusan.pickle.workspace.WorkspaceMember;
 import kr.ac.pusan.pickle.workspace.WorkspaceMemberRepository;
 import kr.ac.pusan.pickle.workspace.WorkspaceMemberRole;
 import kr.ac.pusan.pickle.notification.dto.NotificationView;
+import kr.ac.pusan.pickle.security.AuthenticatedUser;
 import kr.ac.pusan.pickle.user.User;
 import kr.ac.pusan.pickle.user.UserRepository;
 import kr.ac.pusan.pickle.user.UserRole;
@@ -50,8 +51,6 @@ public class NotificationService {
     private kr.ac.pusan.pickle.admin.AdminOrgOperationsQueryService orgOperationsQuery;
     @org.springframework.beans.factory.annotation.Autowired
     private kr.ac.pusan.pickle.mail.MailDeliveryJournal deliveryJournal;
-    @org.springframework.beans.factory.annotation.Autowired
-    private kr.ac.pusan.pickle.llm.alert.LlmUsageAlertAccess usageAccess;
 
     private static final String INSERT_SQL = """
             insert into notifications
@@ -68,11 +67,12 @@ public class NotificationService {
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final ResourceAccessGrantRepository grantRepository;
     private final UserRepository userRepository;
+    private final NotificationAudience audience;
 
     public NotificationService(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper,
             NotificationComposer composer, NotificationRepository notificationRepository,
             WorkspaceMemberRepository workspaceMemberRepository,
-            ResourceAccessGrantRepository grantRepository, UserRepository userRepository) {
+            ResourceAccessGrantRepository grantRepository, UserRepository userRepository, NotificationAudience audience) {
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
         this.composer = composer;
@@ -80,6 +80,7 @@ public class NotificationService {
         this.workspaceMemberRepository = workspaceMemberRepository;
         this.grantRepository = grantRepository;
         this.userRepository = userRepository;
+        this.audience = audience;
     }
 
     // ── publishing ─────────────────────────────────────────────────────────
@@ -179,8 +180,8 @@ public class NotificationService {
 
     private void insert(Collection<Long> recipientUserIds, NotificationEvent event,
             Map<String, Object> args, String dedupKey, boolean toAdmins) {
-        if (event == NotificationEvent.LLM_USAGE_THRESHOLD) {
-            throw new IllegalArgumentException("Usage notifications require their explicit mail selection");
+        if (event == NotificationEvent.LLM_USAGE_THRESHOLD || event == NotificationEvent.LLM_ACCOUNT_ALLOCATION_SHORTAGE) {
+            throw new IllegalArgumentException("Financial notifications require their explicit delivery policy");
         }
         if (recipientUserIds.isEmpty()) {
             return;
@@ -228,6 +229,27 @@ public class NotificationService {
                 facts.period() == kr.ac.pusan.pickle.llm.alert.UsageAlertPeriod.TOTAL ? null : facts.period().name());
         deliveryJournal.importNotifications(inserted);
         return inserted.size();
+    }
+
+    /** Records one in-app notice per selected reader and episode, with no SMTP recipient. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public int publishAccountShortage(Collection<Long> financeReaders, UUID accountId, UUID orgId, long episode) {
+        var composed = composer.compose(NotificationEvent.LLM_ACCOUNT_ALLOCATION_SHORTAGE,
+                Map.of("accountId", accountId, "orgId", orgId));
+        String payload = objectMapper.writeValueAsString(composed.payload());
+        String dedup = "llm_account_shortage:" + accountId + ":" + episode;
+        int inserted = 0;
+        for (long userId : financeReaders) {
+            List<Long> ids = jdbcTemplate.queryForList("""
+                    insert into notifications (user_id,event,title,body,link_path,importance,payload,dedup_key,status,skip_reason)
+                    values (?,?,?,?,?,?,?::jsonb,?,'SKIPPED','ACCOUNT_SHORTAGE_CONSOLE_ONLY')
+                    on conflict (user_id, dedup_key) where dedup_key is not null do nothing returning id
+                    """, Long.class, userId, composed.eventId(), composed.title(), composed.body(), composed.linkPath(),
+                    composed.importance().name(), payload, dedup);
+            deliveryJournal.importNotifications(ids);
+            inserted += ids.size();
+        }
+        return inserted;
     }
 
     // ── recipient resolution helpers (ACTIVE users only) ───────────────────
@@ -333,14 +355,18 @@ public class NotificationService {
      * Other users' rows answer 404 (existence masked).
      */
     @Transactional
-    public NotificationView markRead(long actorUserId, UUID notificationId) {
+    public NotificationView markRead(AuthenticatedUser actor, UUID notificationId) {
         Notification notification = notificationRepository
                 .findByPublicId(notificationId)
-                .filter(row -> row.getUserId() == actorUserId)
+                .filter(row -> row.getUserId() == actor.id().longValue())
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND,
                         ErrorCodes.RESOURCE_NOT_FOUND,
                         "리소스를 찾을 수 없어요", "해당 알림을 찾을 수 없어요."));
-        if (!usageAccess.readableNotification(notification.getId(), actorUserId)) {
+        boolean visible = Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+                select exists(select 1 from notifications n where n.id=? and n.user_id=? and %s)
+                """.formatted(NotificationAudience.INBOX_ROW), Boolean.class,
+                notification.getId(), actor.id(), audience.financeInstitutions(actor)));
+        if (!visible) {
             throw new ApiException(HttpStatus.NOT_FOUND, ErrorCodes.RESOURCE_NOT_FOUND,
                     "리소스를 찾을 수 없어요", "해당 알림을 찾을 수 없어요.");
         }
@@ -353,10 +379,10 @@ public class NotificationService {
 
     /** Marks every unread own notification read; returns the update count. */
     @Transactional
-    public int markAllRead(long actorUserId) {
+    public int markAllRead(AuthenticatedUser actor) {
         return jdbcTemplate.update("""
                 update notifications n set read_at = now()
                  where n.user_id = ? and n.read_at is null and %s
-                """.formatted(kr.ac.pusan.pickle.llm.alert.LlmUsageAlertAccess.notificationRead("n")), actorUserId);
+                """.formatted(NotificationAudience.INBOX_ROW), actor.id(), audience.financeInstitutions(actor));
     }
 }
