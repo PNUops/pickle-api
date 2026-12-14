@@ -70,6 +70,7 @@ public class RequestService {
     private final AuditService auditService;
     private final AuditIds auditIds;
     private final NotificationService notificationService;
+    private final kr.ac.pusan.pickle.notification.discord.RequestSubmittedAlerts requestSubmittedAlerts;
     private final RequestPeriodPresetRepository periodPresetRepository;
     private final Clock clock;
     private final RequestRecipientService recipientService;
@@ -87,7 +88,9 @@ public class RequestService {
             RequestRecipientService recipientService,
             kr.ac.pusan.pickle.admin.ApprovalService approvalService,
             kr.ac.pusan.pickle.admin.AdminWorkspaceQueryService adminWorkspaceQueryService,
-            EntityManager entityManager, InstitutionRequestAccess institutionAccess, kr.ac.pusan.pickle.workspace.LifecycleActors lifecycleActors) {
+            EntityManager entityManager, InstitutionRequestAccess institutionAccess, kr.ac.pusan.pickle.workspace.LifecycleActors lifecycleActors,
+            kr.ac.pusan.pickle.notification.discord.RequestSubmittedAlerts requestSubmittedAlerts) {
+        this.requestSubmittedAlerts = requestSubmittedAlerts;
         this.institutionAccess = institutionAccess; this.lifecycleActors = lifecycleActors;
         this.administrationLock = administrationLock;
         this.entityManager = entityManager;
@@ -277,6 +280,7 @@ public class RequestService {
                 org.getPublicId(), actor.id(),
                 Map.of("requestId", saved.getPublicId(), "workspaceName", workspace.getName(),
                         "purpose", saved.getPurpose(), "type", form.type().name()));
+        requestSubmittedAlerts.submitted(saved.getPublicId());
         return assembler.toDetail(saved, actor);
     }
 
