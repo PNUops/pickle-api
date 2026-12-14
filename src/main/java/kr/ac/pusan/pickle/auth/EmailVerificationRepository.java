@@ -2,6 +2,7 @@ package kr.ac.pusan.pickle.auth;
 
 import java.time.Instant;
 import java.util.Optional;
+import kr.ac.pusan.pickle.user.UserStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -10,6 +11,15 @@ import org.springframework.data.repository.query.Param;
 public interface EmailVerificationRepository extends JpaRepository<EmailVerification, Long> {
 
     Optional<EmailVerification> findByTokenHashAndPurpose(String tokenHash, VerificationPurpose purpose);
+
+    @Query("""
+            select count(v) > 0 from EmailVerification v, User u
+             where v.userId = u.id and v.tokenHash = :tokenHash and v.purpose = :purpose
+               and v.usedAt is null and v.expiresAt > :now
+               and u.email = :recipient and u.status = :status
+            """)
+    boolean usableForMailRetry(@Param("tokenHash") String tokenHash, @Param("purpose") VerificationPurpose purpose,
+            @Param("recipient") String recipient, @Param("status") UserStatus status, @Param("now") Instant now);
 
     /**
      * Invalidates the user's still-open tokens of a purpose so only the latest
