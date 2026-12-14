@@ -53,6 +53,10 @@ public class NotificationComposer {
         return switch (event) {
             case LLM_USAGE_THRESHOLD -> usageThreshold((java.util.UUID) args.get("keyId"), str(args, "keyName"),
                     (kr.ac.pusan.pickle.llm.alert.UsageAlertFacts) args.get("facts"), (Instant) args.get("evaluatedAt"));
+            case LLM_ACCOUNT_ALLOCATION_SHORTAGE -> new Composed(event.id(), "LLM 사업 계정 배정 부족",
+                    "남은 배정액이 사업 계정 잔액을 넘었어요. 사업 계정에서 확인해 주세요.",
+                    "/admin/llm/accounts/" + args.get("accountId") + "?org=" + args.get("orgId"),
+                    event.defaultImportance(), payload(args, "accountId"));
             case GPU_UPDATE -> new Composed(event.id(), str(args, "title"), str(args, "message"),
                     "/console/gpus/" + args.get("allocationId"), event.defaultImportance(), payload(args, "allocationId"));
             case GPU_REVIEW -> new Composed(event.id(), "GPU 관리자 확인", str(args, "message"),

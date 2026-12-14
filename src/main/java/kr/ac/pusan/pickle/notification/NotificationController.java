@@ -40,25 +40,25 @@ public class NotificationController {
             @RequestParam(defaultValue = "false") boolean unreadOnly,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
-        return queryService.list(principal.id(), unreadOnly, page, size);
+        return queryService.list(principal, unreadOnly, page, size);
     }
 
     @GetMapping("/unread-count")
     public UnreadCountResponse getUnreadNotificationCount(
             @AuthenticationPrincipal AuthenticatedUser principal) {
-        return new UnreadCountResponse(queryService.unreadCount(principal.id()));
+        return new UnreadCountResponse(queryService.unreadCount(principal));
     }
 
     @PostMapping("/{notificationId}/read")
     public NotificationView markNotificationRead(
             @AuthenticationPrincipal AuthenticatedUser principal,
             @PathVariable UUID notificationId) {
-        return notificationService.markRead(principal.id(), notificationId);
+        return notificationService.markRead(principal, notificationId);
     }
 
     @PostMapping("/read-all")
     public ReadAllResponse markAllNotificationsRead(
             @AuthenticationPrincipal AuthenticatedUser principal) {
-        return new ReadAllResponse(notificationService.markAllRead(principal.id()));
+        return new ReadAllResponse(notificationService.markAllRead(principal));
     }
 }
