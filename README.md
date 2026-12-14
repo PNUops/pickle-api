@@ -49,6 +49,34 @@ Proxmox 응답은 WireMock 테스트로, 역할별 진입과 실제 기관 업�
 
 ## 공지와 알림
 
+신청 접수의 Discord 알림 후보 코드는 실제 검토 대기로 들어간 신청만 별도 outbox에 기록해요.
+본문은 고정 문장과 일반 `/admin/requests` 링크이며 신청 원문과 개인정보는 저장하거나 출력하지 않아요.
+`pickle.discord.request-alerts.enabled`는 기본 비활성이며 명시한 destination provider와 typed 설정이
+함께 있어야 publisher, store와 수동 dispatcher를 조립해요. 비활성이거나 provider가 없으면 기존
+신청과 메일만 동작하고 새 테이블과 자격증명, clock, HTTP client에 접근하지 않아요.
+JobRunr나 scheduler는 등록하지 않아요. 파일·환경 자격증명 로더와 실제 목적지 기본값도 제공하지 않아요.
+`V151__discord_request_alerts.sql`은 테이블과 제약만 만들며 binding과 활성화 행을 넣지 않아요.
+스키마 적용과 실제 목적지·자격증명 등록, 발신 활성화는 각각 별도 절차예요.
+
+시험용 store는 신청 transaction의 rollback과 사건별 중복 방지를 공유해요. 전달 claim은 짧은
+별도 transaction에서 확정하고 외부 I/O 전에 commit해요. 목적지별 rate limit 대기는 영속화하며
+대기 후 송신 직전 논리 목적지의 활성 여부와 revision을 다시 확인해요. 수락 여부가 불명확하거나
+수락 뒤 결과 저장에 실패하면 `UNCERTAIN`으로 보존하고 자동 재전송하지 않아요. 메일 수신자와
+60분 묶음, 메일 재시도와 재발송 상태는 공유하지 않아요. 재시도 대기의 `completed_at`은 비어 있고
+종료 상태에만 완료 시각을 기록해요. 중단된 claim은 `UNCERTAIN`과 완료 시각을 기록하면서
+outbox와 목적지의 claim을 함께 해제해요.
+
+HTTP adapter는 지연 생성한 JDK client로 공식 webhook token GET의 ID, channel과 선택 guild를
+확인한 뒤 POST해요. HTTPS 고정 host/path만 허용하며 proxy와 redirect를 사용하지 않아요.
+POST 직전 binding 인가를 다시 확인하고, 응답 ACK의 channel도 대조해요. GET과 POST 사이의
+외부 채널 이동 경쟁까지 막는 것은 아니에요. GET만 실패한 경우와 POST 뒤 결과가 불명확한
+경우는 다른 outcome으로 보존해요. 429의 소수 초 지연을 올림해 보존하고 목적지 전체를 대기해요.
+요청은 `wait=true`와 멘션 금지를 사용하며 GET과 POST의 본문 수신까지 합쳐 최대 15초예요.
+응답 본문은 backpressure를 적용한 subscriber로 64KiB까지만 받아요. 후보 시험은 fake client와
+응답 subscriber만 사용해 실제 네트워크나 계정에 연결하지 않아요.
+송신 직전 확인과 외부 서비스 수락 사이를 하나의
+transaction으로 만들거나 정확히 한 번 전달을 보장하지는 않아요.
+
 승인과 만료 임박, 프로비저닝 결과는 콘솔 알림과 메일로 안내해요. VM 삭제는 접수와 예약,
 취소, 강제 삭제 요청, 완료 시점에 활성 VM 소유자와 워크스페이스 소유자에게 알려요.
 두 범위에 겹치는 소유자는 한 번만 받아요.
