@@ -136,14 +136,11 @@ class DnsDomainSurfaceTest {
     }
 
     @Test
-    void theWorkspaceCapCountsNamesItIsStillHolding() {
-        for (int i = 0; i < DnsDomainService.DEFAULT_DOMAINS_PER_WORKSPACE; i++) {
-            issue("capped" + i);
+    void aWorkspaceCanIssueMoreThanFiveExternalNames() {
+        for (int i = 0; i < 6; i++) {
+            String label = "unlimited" + i;
+            assertThat(issue(label).fqdn()).isEqualTo(label + ".pusan.dev");
         }
-
-        assertThatThrownBy(() -> issue("onemore"))
-                .isInstanceOf(ApiException.class)
-                .hasMessageContaining("더 만들 수 없어요");
     }
 
     @Test

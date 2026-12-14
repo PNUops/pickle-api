@@ -113,17 +113,12 @@ class DomainRequestKindTest {
     }
 
     @Test
-    void aWorkspaceAtItsCapIsRefusedAtSubmissionRatherThanAtApproval() {
+    void aWorkspaceCanSubmitMoreThanFiveDistinctReviewedNames() {
         root("pusan.dev", false);
-        for (int i = 0; i < 5; i++) {
-            requestService.create(applicant, form("reqcap" + i), "127.0.0.1");
+        for (int i = 0; i < 6; i++) {
+            RequestDetailResponse created = requestService.create(applicant, form("reqqueue" + i), "127.0.0.1");
+            assertThat(created.status()).isEqualTo(RequestStatus.SUBMITTED);
         }
-
-        // Queued requests count. Without that, five pending all pass and the
-        // reviewer meets the cap one approval at a time, for a conflict the
-        // applicant caused and the reviewer cannot resolve.
-        assertThat(fieldErrorsOf(() -> requestService.create(applicant, form("reqcapmore"),
-                "127.0.0.1"))).anyMatch(error -> error.message().contains("도메인 한도에 도달했어요"));
     }
 
     @Test

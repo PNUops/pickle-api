@@ -35,18 +35,9 @@ import org.springframework.transaction.annotation.Transactional;
  * is reached from the request flow's approval, and the root the name is asked
  * under says whether that approval waited for a reviewer or was the platform's
  * own. This class is the part that is the same either way.</p>
- *
- * <p>What the round before this one said here — that no approval exists for
- * this kind, and that the reserved-label list, the per-workspace cap and the
- * renewal deadline stand in for one — is no longer true of the first clause and
- * is still true of the rest: those three bound what an approved name may be,
- * under both policies.</p>
  */
 @Service
 public class DnsDomainService {
-
-    /** How many names one workspace may hold at once, before the setting exists. */
-    static final int DEFAULT_DOMAINS_PER_WORKSPACE = 5;
 
     private final DomainRepository domainRepository;
     private final DnsDomainQueryService queryService;
@@ -111,9 +102,7 @@ public class DnsDomainService {
         // pointing the reviewer at a field they never filled in.
         DomainRoot root = issuancePolicy.requireIssuable(rootDomain, false);
         String label = validateLabel(rawLabel);
-        // Locked before the count, so counting what the workspace holds and
-        // adding to it happen under one holder. Two requests at the cap would
-        // otherwise both read a number below it and both commit above it.
+        // Coordinate issuance with workspace deletion and work on its resources.
         workspaceRepository.findByIdForUpdate(workspaceId)
                 .orElseThrow(() -> workspaceNotFound());
 
@@ -130,7 +119,6 @@ public class DnsDomainService {
             throw heldBy(held, workspaceId);
         }
 
-        requireRoomInWorkspace(workspaceId);
         if (!dnsRecordProvider.configured()) {
             // The platform path refuses here too. Without it the name is issued
             // and every set it is given stays PENDING with no error on it, so
@@ -160,8 +148,7 @@ public class DnsDomainService {
      * the grace is up — so a recovery that had to wait in an approval queue
      * could outlive the thing it was recovering, and the owner would watch
      * their own name go to somebody else while their request was pending.
-     * Nothing is being handed out here either: the workspace already holds the
-     * name and it has been occupying one of their slots the whole time.</p>
+     * The workspace already holds the name throughout the reservation.</p>
      *
      * <p>The records do not come back. Restoring them would republish a site
      * its owner had taken down, and they are the part that can be rewritten in
@@ -407,24 +394,6 @@ public class DnsDomainService {
             throw ApiException.validationFailed(errors);
         }
         return label;
-    }
-
-    /**
-     * The cap counts names the workspace is still holding, released ones
-     * included: a released name is out of the shared space for its whole grace,
-     * so letting it not count would let one workspace hold any number of names
-     * by releasing and re-issuing.
-     */
-    private void requireRoomInWorkspace(long workspaceId) {
-        long held = domainRepository.countByWorkspaceIdAndKindAndStatusNot(workspaceId,
-                DomainKind.EXTERNAL, DomainStatus.REMOVED);
-        if (held >= DEFAULT_DOMAINS_PER_WORKSPACE) {
-            throw new ApiException(HttpStatus.CONFLICT, ErrorCodes.DNS_DOMAIN_LIMIT_REACHED,
-                    "도메인을 더 만들 수 없어요",
-                    "워크스페이스당 " + DEFAULT_DOMAINS_PER_WORKSPACE
-                            + "개까지 가질 수 있어요. 예약 중인 이름도 개수에 포함돼요. "
-                            + "예약이 끝나 정리되기를 기다리거나 관리자에게 문의해 주세요.");
-        }
     }
 
     /**
