@@ -92,6 +92,9 @@ class RequestTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private org.springframework.transaction.PlatformTransactionManager transactions;
+
     private User requester;
     private User otherMember;
     private User member;
@@ -138,6 +141,30 @@ class RequestTest {
     /** Today in the timezone the end date is judged against. */
     private static LocalDate today() {
         return LocalDate.now(ClockConfig.KST);
+    }
+
+    @Test
+    void defaultDiscordCandidateNeedsNoAdditionalSchemaDuringSubmission() throws Exception {
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(tx -> {
+            jdbcTemplate.execute("drop table discord_request_alert_outbox");
+            jdbcTemplate.execute("drop table discord_request_alert_destinations");
+            assertThat(jdbcTemplate.queryForObject("select to_regclass('discord_request_alert_outbox')::text", String.class)).isNull();
+            try {
+                long workspaceId = createTeam(requesterToken, "discord-default-off-without-schema");
+                assertThat(submit(requesterToken, workspaceId)).isPositive();
+            } catch (Exception error) { throw new AssertionError(error); }
+            assertThat(jdbcTemplate.queryForObject("select to_regclass('discord_request_alert_outbox')::text", String.class)).isNull();
+            tx.setRollbackOnly();
+        });
+        assertThat(jdbcTemplate.queryForObject("select to_regclass('discord_request_alert_outbox')::text", String.class)).isNotNull();
+    }
+
+    @Test
+    void defaultDiscordCandidateDoesNotEnqueueWithInstalledSchema() throws Exception {
+        int before = jdbcTemplate.queryForObject("select count(*) from discord_request_alert_outbox", Integer.class);
+        long workspaceId = createTeam(requesterToken, "discord-default-off-with-schema");
+        assertThat(submit(requesterToken, workspaceId)).isPositive();
+        assertThat(jdbcTemplate.queryForObject("select count(*) from discord_request_alert_outbox", Integer.class)).isEqualTo(before);
     }
 
     @Test

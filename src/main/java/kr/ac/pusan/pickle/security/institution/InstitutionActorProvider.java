@@ -52,10 +52,14 @@ public class InstitutionActorProvider {
 
     /** The caller must already hold the administration barrier on this exact transaction connection. */
     public AuthenticatedUser reloadAfterAdministrationLock(AuthenticatedUser original) {
-        int tokenVersion = originalVersion(original);
+        return loadAfterAdministrationLock(original.publicId(), originalVersion(original))
+                .filter(current -> current.id().equals(original.id())).orElseThrow(InstitutionActorProvider::unauthorized);
+    }
+
+    /** Reloads a trusted user row for recipient selection without a second database connection. */
+    public Optional<AuthenticatedUser> loadAfterAdministrationLock(UUID publicId, int tokenVersion) {
         requireLockedCallerTransaction();
-        return load(original.publicId(), tokenVersion).filter(current -> current.id().equals(original.id()))
-                .orElseThrow(InstitutionActorProvider::unauthorized);
+        return load(publicId, tokenVersion);
     }
 
     private Optional<AuthenticatedUser> load(UUID publicId, int tokenVersion) {

@@ -122,8 +122,6 @@ public final class ErrorCodes {
     public static final String DOMAIN_NOT_ACTIVE = "DOMAIN_NOT_ACTIVE";
     /** The name is issued on its own; the operation asked for one this platform serves. */
     public static final String DOMAIN_NOT_EXTERNAL = "DOMAIN_NOT_EXTERNAL";
-    /** The workspace already holds as many names of this kind as it may. */
-    public static final String DNS_DOMAIN_LIMIT_REACHED = "DNS_DOMAIN_LIMIT_REACHED";
     // Operations (contract tag admin).
     public static final String VM_EXPIRED = "VM_EXPIRED";
     public static final String TASK_NOT_RETRYABLE = "TASK_NOT_RETRYABLE";

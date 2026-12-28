@@ -3,6 +3,7 @@ package kr.ac.pusan.pickle.admin;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -170,6 +171,23 @@ class AdminLiveUsageTest {
                 .andExpect(jsonPath("$.vms.top[0].uptimeSeconds").value(3600))
                 .andExpect(jsonPath("$.vms.top[1].cpuPercent").doesNotExist())
                 .andExpect(jsonPath("$.vms.top[*].name").value(not(hasItem(startsWith("foreign-")))));
+    }
+
+    @Test
+    void measuredCountsConfirmedRunningVmsEvenWithoutUsageFigures() throws Exception {
+        // A confirmed running VM counts even with no CPU or memory figure; one the hypervisor
+        // reports as stopped does not.
+        when(proxmoxClient.clusterVmResourcesForLiveView(anyString())).thenReturn(List.of(
+                new ClusterResource(busyVmid, "busy", "running", "qemu", nodeName, null, 2,
+                        32L, null, null, null, 60L, null, null),
+                new ClusterResource(unseenVmid, "unseen", "stopped", "qemu", nodeName, 4L * 1024 * 1024 * 1024, 2,
+                        32L, null, 0.0, 0L, 0L, null, null)));
+        live(token(admin), "")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.vms.running").value(2))
+                .andExpect(jsonPath("$.vms.measured").value(1))
+                .andExpect(jsonPath("$.vms.complete").value(false))
+                .andExpect(jsonPath("$.vms.top[*].cpuPercent").value(not(hasItem(notNullValue()))));
     }
 
     @Test

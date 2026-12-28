@@ -154,7 +154,7 @@ public class MailDeliveryJournal {
     public boolean beginAccountAttempt(UUID deliveryId, UUID owner) {
         List<Long> ids = jdbc.queryForList("""
                 update mail_deliveries set state = 'SENDING', attempts = attempts + 1,
-                    claim_id = ?, claimed_at = now(), failure_code = null
+                    claim_id = ?, claimed_at = now(), failure_code = null, next_attempt_at = null
                  where public_id = ? and source_kind = 'ACCOUNT' and state = 'PENDING'
                 returning id
                 """, Long.class, owner, deliveryId);
@@ -164,6 +164,27 @@ public class MailDeliveryJournal {
                 select id, attempts, ?, claimed_at, 'STARTED' from mail_deliveries where id = ?
                 """, owner, ids.getFirst());
         return true;
+    }
+
+    /** Records a confirmed rejection before the same process may queue another attempt. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean retryAccountAttempt(UUID deliveryId, UUID owner, Instant nextAttemptAt) {
+        return jdbc.update("""
+                with rejected as (
+                    update mail_deliveries d set state = 'PENDING', failure_code = 'SMTP_REJECTED',
+                        next_attempt_at = ?, claim_id = null, claimed_at = null
+                     where d.public_id = ? and d.source_kind = 'ACCOUNT' and d.claim_id = ?
+                       and d.state = 'SENDING' and exists (
+                           select 1 from mail_delivery_attempts a where a.delivery_id = d.id
+                            and a.attempt_no = d.attempts and a.dispatch_id = d.claim_id
+                            and a.outcome = 'STARTED'
+                       ) returning d.id, d.attempts
+                )
+                update mail_delivery_attempts a set outcome = 'FAILED', failure_code = 'SMTP_REJECTED',
+                    completed_at = now()
+                  from rejected r where a.delivery_id = r.id and a.attempt_no = r.attempts
+                    and a.dispatch_id = ? and a.outcome = 'STARTED'
+                """, timestamp(nextAttemptAt), deliveryId, owner, owner) == 1;
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -188,7 +209,7 @@ public class MailDeliveryJournal {
     public void skipAccount(UUID deliveryId, String code) {
         jdbc.update("""
                 update mail_deliveries set state = 'SKIPPED', failure_code = ?, next_attempt_at = null
-                 where public_id = ? and source_kind = 'ACCOUNT' and state = 'PENDING' and attempts = 0
+                 where public_id = ? and source_kind = 'ACCOUNT' and state = 'PENDING'
                 """, code, deliveryId);
     }
 

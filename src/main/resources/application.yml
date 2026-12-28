@@ -111,6 +111,8 @@ pickle:
     # (VM initial passwords). Same fail-fast policy as the JWT secret.
     encryption-key: ${PICKLE_CREDENTIALS_KEY:}
   llm:
+    account-shortage-alerts:
+      enabled: ${PICKLE_LLM_ACCOUNT_SHORTAGE_ALERTS_ENABLED:false}
     usage-alerts:
       # Prepared evaluator and usage mail stay off independently of personal opt-in.
       enabled: ${PICKLE_LLM_USAGE_ALERTS_ENABLED:false}

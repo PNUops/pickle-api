@@ -54,19 +54,12 @@ public record ApprovalContextResponse(
     public record GpuContext(@Nullable Long availableCards, @Nullable Long queuedAllocations, int requestedLeaseHours, @Nullable String vmName) {}
 
     /**
-     * What a reviewer needs before approving a name.
-     *
-     * <p>Both fields are the two ways approving can fail at the last moment.
-     * Nothing holds a name between submission and approval, so it can be taken
-     * meanwhile; and the workspace's cap is counted when the name is created,
-     * not when it was asked for. Showing them here is what stops the reviewer
-     * meeting a conflict they did nothing to cause.</p>
+     * The requested name and its current availability during review.
+     * Issuance checks availability again when the request is approved.
      *
      * @param available  whether the name is still free at the moment of reading
-     * @param held       external names this workspace holds, reserved ones included
-     * @param cap        how many it may hold
      */
-    public record DomainContext(String fqdn, boolean available, long held, int cap) {}
+    public record DomainContext(String fqdn, boolean available) {}
 
     public record Applicant(
             UUID id,

@@ -11,10 +11,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 public interface WorkspaceRepository extends JpaRepository<Workspace, Long> {
 
     /**
-     * The workspace row, locked — taken by anything that counts what the
-     * workspace holds and then adds to it. Counting and inserting are two
-     * statements, so without a holder two requests both read the count below
-     * the cap and both commit above it.
+     * Serializes workspace lifecycle changes with operations that add resources
+     * or check the workspace's current holdings before adding them.
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select w from Workspace w where w.id = :id")

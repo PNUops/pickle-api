@@ -61,6 +61,7 @@ class ContractDriftTest {
 
     /** The implemented surface ("METHOD path") — runtime must expose exactly this. */
     private static final Set<String> IMPLEMENTED = Set.of(
+            "GET /me/course-guidance",
             "GET /me/institution-authority",
             "GET /admin/llm/roster-account-references",
             "PUT /admin/orgs/{orgId}/operations/request-mail",
@@ -264,6 +265,7 @@ class ContractDriftTest {
             "GET /admin/workspaces/{workspaceId}/invitations",
             "GET /me/activity",
             "GET /admin/audit",
+            "GET /admin/audit/cursor",
             // Ops dashboards, drift, tasks, expiry (contract v0.5.0).
             "GET /admin/drift-findings",
             "POST /admin/drift-findings/{findingId}/resolve",

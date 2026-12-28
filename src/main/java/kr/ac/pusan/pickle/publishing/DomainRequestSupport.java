@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
  * <p><b>Everything is checked twice, and the second time is the one that
  * counts.</b> A request under a reviewed root can sit in a queue for days, and
  * in that time the root can lose its row, its organisation can be disabled, the
- * reserved-word list can grow, the workspace can fill its cap and somebody else
+ * reserved-word list can grow and somebody else
  * can take the name. Validating at submission buys a decent error message while
  * the applicant is still looking at the form; only {@link DnsDomainService#issue}
  * runs under the locks that make the answer true.</p>
@@ -101,27 +101,6 @@ public class DomainRequestSupport implements RequestTypeHandler {
                     : "이미 사용 중인 이름이에요."));
             return;
         }
-        // The cap, at submission as well as at creation. It is counted under a
-        // lock when the name is made, so this cannot be the only check — but
-        // without it a workspace at its limit submits, waits, and the conflict
-        // surfaces in front of a reviewer who did not cause it and cannot fix
-        // it. Pending requests count too, or five queued requests all pass and
-        // the last four fail one at a time.
-        workspaceOf(form).ifPresent(workspaceId -> {
-            long standing = domainRepository.countByWorkspaceIdAndKindAndStatusNot(workspaceId,
-                    DomainKind.EXTERNAL, DomainStatus.REMOVED);
-            Integer queued = jdbc.queryForObject("""
-                    select count(*) from domain_request_details d
-                      join requests r on r.id = d.request_id
-                     where r.status = 'SUBMITTED' and r.workspace_id = ?
-                    """, Integer.class, workspaceId);
-            if (standing + (queued == null ? 0 : queued)
-                    >= DnsDomainService.DEFAULT_DOMAINS_PER_WORKSPACE) {
-                errors.add(new FieldValidationError("domain.label",
-                        "이 워크스페이스의 도메인 한도에 도달했어요. "
-                                + "검토를 기다리는 신청과 예약 중인 이름도 개수에 포함돼요."));
-            }
-        });
         // Two requests for one name is the collision this catches. Nothing
         // reserves a name at submission, so under a reviewed root both would
         // pass and the second approval would fail on the unique index — in

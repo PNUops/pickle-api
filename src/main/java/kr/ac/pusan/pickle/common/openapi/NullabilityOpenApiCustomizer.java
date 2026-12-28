@@ -47,6 +47,17 @@ final class NullabilityOpenApiCustomizer {
     private static final Set<String> PARTIAL_RESPONSE_CLASSES = Set.of("AdminBulkLlmKeyLimitsChange");
 
     private static final String PAGE_PREFIX = "PageResponse";
+    private static final String CURSOR_PAGE_PREFIX = "CursorPageResponse";
+
+    /** Maps a generic envelope schema ({@code PageResponseX}) to its record's simple name. */
+    private static String envelopeLookup(String schemaName) {
+        for (String prefix : List.of(PAGE_PREFIX, CURSOR_PAGE_PREFIX)) {
+            if (schemaName.startsWith(prefix)) {
+                return prefix;
+            }
+        }
+        return schemaName;
+    }
 
     private NullabilityOpenApiCustomizer() {
     }
@@ -97,7 +108,7 @@ final class NullabilityOpenApiCustomizer {
                 }
             }
             List<Class<?>> candidates = index.getOrDefault(
-                    name.startsWith(PAGE_PREFIX) ? PAGE_PREFIX : name, List.of());
+                    envelopeLookup(name), List.of());
             if (candidates.size() == 1 && candidates.get(0).isRecord()) {
                 // Records: nullability is an explicit @Nullable opt-in, exactly
                 // like responses — an optional-but-non-null field (e.g. a port
@@ -308,9 +319,7 @@ final class NullabilityOpenApiCustomizer {
     }
 
     private static Class<?> resolveRecord(String schemaName, Map<String, List<Class<?>>> index) {
-        String lookup = schemaName.startsWith(PAGE_PREFIX) && !schemaName.equals(PAGE_PREFIX)
-                ? PAGE_PREFIX
-                : schemaName;
+        String lookup = envelopeLookup(schemaName);
         List<Class<?>> candidates = index.getOrDefault(lookup, List.of());
         if (candidates.size() == 1) {
             return candidates.get(0);

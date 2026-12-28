@@ -74,12 +74,14 @@ public record AdminLiveUsageResponse(
             @Schema(description = "켜져 있는 VM 수") int running,
             @Schema(description = "켜져 있는 VM의 vCPU 합") long runningVcpu,
             @Schema(description = "켜져 있는 VM의 메모리 합(MB)") long runningMemoryMb,
-            @Schema(description = "하이퍼바이저에서 사용률을 읽은 VM 수") int measured,
+            @Schema(description = "실행 중으로 기록된 VM 가운데 하이퍼바이저 응답에서도 실행 중으로 확인한 VM 수예요. 개별 측정 항목은 비어 있을 수 있어요.")
+            int measured,
             @Schema(description = "바쁜 VM 수. 최근 1시간 평균 CPU가 80% 이상이에요. 1시간 기록이 30분보다 짧으면 현재 값으로 판단해요.")
             int busy,
             @Schema(description = "노는 VM 수. 최근 7일 동안 24시간 넘게 켜져 있었고 그동안 평균 CPU가 2% 미만이에요.")
             int idle,
-            @Schema(description = "켜져 있는 VM 중 사용률을 읽지 못한 VM이 있으면 false") boolean complete,
+            @Schema(description = "실행 중으로 기록된 VM이 하이퍼바이저 응답에서도 모두 실행 중으로 확인됐으면 true예요.")
+            boolean complete,
             @Schema(description = "켜져 있는 VM 전체. CPU 사용률이 높은 순서이고 사용률을 읽지 못한 VM은 뒤에 와요.")
             List<LiveVm> top) {
     }

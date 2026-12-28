@@ -590,12 +590,16 @@ public class AuthService {
     }
 
     private void sendVerificationMail(User user) {
+        String recipient = user.getEmail();
         String rawToken = TokenHasher.newToken();
+        String tokenHash = TokenHasher.sha256Hex(rawToken);
         Instant expiresAt = Instant.now().plus(authProperties.verificationTokenTtl());
-        emailVerificationRepository.save(new EmailVerification(user.getId(), TokenHasher.sha256Hex(rawToken),
+        emailVerificationRepository.save(new EmailVerification(user.getId(), tokenHash,
                 VerificationPurpose.SIGNUP, expiresAt));
-        mailDispatcher.dispatch(verificationMailComposer.compose(user.getEmail(), user.getName(), rawToken),
-                "account.signup_verification", user.getPublicId(), expiresAt);
+        mailDispatcher.dispatch(verificationMailComposer.compose(recipient, user.getName(), rawToken),
+                "account.signup_verification", user.getPublicId(), expiresAt,
+                () -> emailVerificationRepository.usableForMailRetry(tokenHash, VerificationPurpose.SIGNUP,
+                        recipient, UserStatus.PENDING_VERIFICATION, Instant.now()));
     }
 
     /**
@@ -619,16 +623,20 @@ public class AuthService {
     }
 
     private void sendPasswordResetMail(User user) {
+        String recipient = user.getEmail();
         Instant now = Instant.now();
         // Only the last link stays valid: invalidate the user's open reset rows.
         emailVerificationRepository.invalidateOpen(user.getId(), VerificationPurpose.PASSWORD_RESET, now);
         String rawToken = TokenHasher.newToken();
-        emailVerificationRepository.save(new EmailVerification(user.getId(), TokenHasher.sha256Hex(rawToken),
-                VerificationPurpose.PASSWORD_RESET,
-                now.plus(authProperties.passwordResetTokenTtl())));
+        String tokenHash = TokenHasher.sha256Hex(rawToken);
+        Instant expiresAt = now.plus(authProperties.passwordResetTokenTtl());
+        emailVerificationRepository.save(new EmailVerification(user.getId(), tokenHash,
+                VerificationPurpose.PASSWORD_RESET, expiresAt));
         mailDispatcher.dispatch(
-                verificationMailComposer.composePasswordReset(user.getEmail(), user.getName(), rawToken),
-                "account.password_reset", user.getPublicId(), now.plus(authProperties.passwordResetTokenTtl()));
+                verificationMailComposer.composePasswordReset(recipient, user.getName(), rawToken),
+                "account.password_reset", user.getPublicId(), expiresAt,
+                () -> emailVerificationRepository.usableForMailRetry(tokenHash, VerificationPurpose.PASSWORD_RESET,
+                        recipient, UserStatus.ACTIVE, Instant.now()));
     }
 
     private static String normalize(String email) {
